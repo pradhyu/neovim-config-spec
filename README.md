@@ -26,6 +26,7 @@ Instead of maintaining a complex, machine-specific `~/.config/nvim` repository w
 * **[`smart-highlighter/SPEC.md`](file:///home/pkshrestha/git/neovim-config-spec/smart-highlighter/SPEC.md)**: High-performance 16-slot multi-keyword, pattern, regex, and Treesitter scope-aware visual highlighter.
 * **[`buffer-buddy/SPEC.md`](file:///home/pkshrestha/git/neovim-config-spec/buffer-buddy/SPEC.md)**: Comprehensive buffer companion for hygiene sweeps, text transformations, pinning, scratchpads, and snapshots.
 * **[`cmd-cockpit/SPEC.md`](file:///home/pkshrestha/git/neovim-config-spec/cmd-cockpit/SPEC.md)**: Command frequency tracker, global keybinding matrix inspector, and interactive runtime remapper.
+* **[`super-harness.nvim/SPEC.md`](file:///home/pkshrestha/git/super-harness.nvim/SPEC.md)**: Universal, agent-agnostic CLI AI harness orchestrator (`~/git/super-harness.nvim`) supporting Antigravity, Claude Code, Aider, Goose, Codex, Gemini CLI, OpenCode, and custom CLIs.
 
 ---
 

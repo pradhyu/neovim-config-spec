@@ -208,3 +208,25 @@ autocmd BufEnter,TermOpen term://* startinsert
 | :--- | :---: | :--- |
 | **`<leader>jp`** | `n` | Render JSON Gantt plot / timeline diagram |
 | **`<leader>jP`** | `n` | Reload JSON plot plugin module |
+
+### I. SuperHarness (`superharness.nvim`)
+
+| Keybinding | Mode | Action |
+| :--- | :---: | :--- |
+| **`<leader>aa`** | `n`, `t` | Toggle active AI harness (spawns default/detected if none) |
+| **`<leader>aA`** | `n` | Pick & launch any registered or installed harness |
+| **`<leader>aS`** | `n` | Switch between running/background harness sessions |
+| **`<leader>ah`** | `n` | Open 3-tab Control Center HUD (`1` Sessions, `2` Tray, `3` Review) |
+| **`<leader>ap`** | `n`, `v` | Open Floating Markdown Prompt Composer with `@`-token expansion |
+| **`<leader>as`** | `n`, `v` | Send active file (Normal) or visual selection (Visual) |
+| **`<leader>ad`** | `n` | Send active buffer LSP diagnostics |
+| **`<leader>aD`** | `n` | Send unstaged git diff |
+| **`<leader>af`** | `n` | Send Treesitter enclosing function/class scope |
+| **`<leader>at`** / **`<leader>aT`** | `n`, `v` | Stage into Context Tray / Open Context Tray tab |
+| **`<leader>al`** / **`<leader>aH`** | `n`, `v` | Prompt Library templates / Frecency Prompt History |
+| **`<leader>ab`** | `n`, `v` | Broadcast prompt to multiple harnesses (Arena Mode) |
+| **`<leader>ar`** | `n` | Open Change Review & Diff Drawer (Accept / Revert / Diff) |
+| **`<leader>ac`** / **`<leader>aC`** | `n`, `v` | Add inline review comment / Dispatch all queued comments |
+| **`<leader>a/`** / **`<leader>aR`** | `n` | Active harness slash commands / Resume previous session |
+| **`<leader>az`** / **`<M-z>`** | `n`, `t` | Toggle fullscreen zoom on active harness |
+| **`<leader>ax`** | `n` | Kill active harness session |

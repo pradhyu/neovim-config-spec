@@ -308,6 +308,19 @@
     * `<leader>ks`: View Command Usage Analytics
     * `<leader>ke`: Export Overrides to Lua File
 
+* **`super-harness.nvim`** (Repo: `pkshrestha/super-harness.nvim`, Local: `~/git/super-harness.nvim`):
+  * Universal, agent-agnostic CLI AI harness orchestrator supporting 13+ built-in agents (`antigravity`/`agy`, `claude`, `aider`, `goose`, `codex`, `gemini`, `opencode`, `amp`, `copilot`, `kiro`, `cursor`, `cline`, `pi`) plus any custom CLI.
+  * **Key Features:**
+    * **Universal Adapter Engine:** Per-agent file references (`@path:L10-L20` vs `/add path`), native `--resume`/`--continue`/`--model`, bracketed paste, TUI-safe `submit_delay_ms`, and live output `status_detector` (`idle`, `thinking`, `executing`, `awaiting_input`, `errored`).
+    * **Pluggable Backends & Layouts:** Neovim PTY (`nvim_term`), detached `tmux`, and `zellij` backends across `drawer`, `bottom`, `float`, `tab`, `background`, and `detached` layouts, plus Arena Broadcast Mode (`<leader>ab`) and smart modal escape (`<Esc><Esc>` / `<M-Esc>`).
+    * **Context Pipeline & Context Tray:** Collect/stage files, visual selections, Treesitter AST scopes, LSP diagnostics, git diffs, open buffers, and quickfix lists with token estimates.
+    * **Floating Markdown Prompt Composer:** Multi-line Vim prompt editor with live `@`-token expansion (`@file`, `@sel`, `@scope`, `@diag`, `@diff`, `@tray`), `<C-t>` token picker, and `<C-p>` template library (`<leader>ap`).
+    * **Active Buffer Sync Shield:** Pre-prompt `:update` flush, `uv.fs_event` libuv file watcher, cursor/fold-preserving `:checktime` hot-reload, and side-by-side conflict diff guard.
+    * **Native Review & Diff Engine:** Side-by-side baseline diffsplit (`a`/`r`/`e`/`A`/`R`), quickfix change-list (`]f`/`[f`), and PR-style inline review comments (`<leader>ac` → `<leader>aC`).
+    * **Bidirectional RPC & Hot-Reload:** Injects `$NVIM` / `$SUPER_HARNESS_CONTEXT_FILE`, exposes `_G.SuperHarnessBridge`, 3-tab Control Center HUD (`<leader>ah`), Lualine statusline, and `:SuperHarnessReload`.
+  * **Commands:** `:SuperHarness [toggle|open|resume|send|send-context|compose|prompt|history|broadcast|tray|review|quickfix|comment|dispatch-comments|sessions|pick|hud|slash|zoom|kill|status|reload]`, `:SuperHarnessReload`
+  * **Keymaps:** `<leader>aa` (toggle), `<leader>aA` (toggle float), `<leader>an` (new named session), `<leader>aS` (switch session), `<leader>ah` (HUD), `<leader>ap` (composer), `<leader>as` (send selection/scope), `<leader>af` (send file), `<leader>ad` (diagnostics), `<leader>aD` (git diff), `<leader>at`/`<leader>aT` (context tray), `<leader>al` (prompt library), `<leader>aH` (history), `<leader>ab` (broadcast), `<leader>ar` (review), `<leader>ac`/`<leader>aC` (inline comments), `<leader>a/` (slash commands), `<leader>aR` (resume), `<leader>az` (zoom), `<leader>ax` (kill), `]f`/`[f` (changed files)
+
 ---
 
 ## 3. Core Keymaps & Custom Logic (`lua/config/keymaps.lua`)
