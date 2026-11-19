@@ -223,6 +223,11 @@ function M.render_float_footer(buf)
     mode_icon, internal_name, buf_name, buf, shell, cwd_str, cmd_str, dur_str, pid_str)
 end
 
+---Rendered statusline cache: { [buf] = { mode = string, str = string } }
+---Statusline exprs are re-evaluated on EVERY redraw (very frequent under heavy
+---terminal output), so only rebuild when the mode or cached metadata changes.
+local render_cache = {}
+
 ---Evaluated dynamically by Neovim on statusline/winbar redraws
 ---@return string
 function M.draw()
@@ -231,7 +236,14 @@ function M.draw()
     return ""
   end
   local buf = vim.api.nvim_win_get_buf(win)
-  return M.render(buf)
+  local mode = vim.api.nvim_get_mode().mode
+  local c = render_cache[buf]
+  if c and c.mode == mode then
+    return c.str
+  end
+  local str = M.render(buf)
+  render_cache[buf] = { mode = mode, str = str }
+  return str
 end
 
 ---Update the lower status bar / footer of a window (instant, flicker-free)
@@ -241,9 +253,10 @@ function M.update_window(win, buf)
   if not win or not vim.api.nvim_win_is_valid(win) or not buf or not vim.api.nvim_buf_is_valid(buf) then
     return
   end
+  render_cache[buf] = nil
 
   local status_opts = config.options.status_bar or config.options.sticky_scroll or {}
-  if status_opts.enabled == false then
+  if status_opts.enabled == false or not require("terminal_enhancement.core.features").enabled(buf, "status_bar") then
     pcall(vim.api.nvim_set_option_value, "statusline", "", { win = win })
     pcall(vim.api.nvim_set_option_value, "winbar", "", { win = win })
     local cfg = vim.api.nvim_win_get_config(win)

@@ -51,7 +51,8 @@ function M.send(text, opts, lang, on_done, entry_id)
     terminal.set_default_target(target)
     do_send(target)
   else
-    if terminal.default_target and terminal.instances[terminal.default_target] then
+    local def_inst = terminal.default_target and terminal.instances[terminal.default_target]
+    if def_inst and def_inst.buf and vim.api.nvim_buf_is_valid(def_inst.buf) then
       do_send(terminal.default_target)
     else
       terminal.select_target_terminal(function(chosen_id)

@@ -243,6 +243,13 @@ function M.capture_terminal_output(term_bufnr, start_line_count, entry_id, opts)
   if not hist_opts.capture_output then
     return
   end
+  local features = require("terminal_enhancement.core.features")
+  if not features.enabled(term_bufnr, "capture_output") then
+    return
+  end
+  if not features.enabled(term_bufnr, "clipboard") and hist_opts.copy_output_to_clipboard then
+    opts = vim.tbl_deep_extend("force", opts, { history = { copy_output_to_clipboard = false } })
+  end
 
   local timeout = hist_opts.capture_timeout or 800
 
@@ -253,7 +260,11 @@ function M.capture_terminal_output(term_bufnr, start_line_count, entry_id, opts)
 
     local cur_line_count = vim.api.nvim_buf_line_count(term_bufnr)
     if cur_line_count >= start_line_count then
-      local lines = vim.api.nvim_buf_get_lines(term_bufnr, math.max(0, start_line_count - 1), cur_line_count, false)
+      -- Cap captured output so log-spewing commands don't stall on huge
+      -- strip_ansi/trim/clipboard work (setreg('+') is a synchronous provider call)
+      local max_lines = hist_opts.max_capture_lines or 1000
+      local from = math.max(0, start_line_count - 1, cur_line_count - max_lines)
+      local lines = vim.api.nvim_buf_get_lines(term_bufnr, from, cur_line_count, false)
       local raw_text = table.concat(lines, "\n")
       M.update_output(entry_id, raw_text, opts)
     end

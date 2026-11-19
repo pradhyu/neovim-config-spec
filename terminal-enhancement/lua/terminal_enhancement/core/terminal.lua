@@ -174,15 +174,44 @@ end
 
 ---Set the default target terminal for code sending
 ---@param id string
-function M.set_default_target(id)
+---@param silent? boolean
+function M.set_default_target(id, silent)
+  local changed = (M.default_target ~= id)
   M.default_target = id
-  vim.notify(string.format("[TermEnhance] Target terminal set to '%s'", id), vim.log.levels.INFO)
+  if not silent and changed then
+    vim.notify(string.format("[TermEnhance] Target terminal set to '%s'", id), vim.log.levels.INFO)
+  end
 end
 
 ---Get the default target terminal ID
 ---@return string
 function M.get_default_target()
   return M.default_target or "default"
+end
+
+---Mark the terminal associated with `buf` as the active default send target (O(n), no I/O)
+---@param buf integer
+function M.set_default_from_buf(buf)
+  if not buf or not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].buftype ~= "terminal" then
+    return
+  end
+  for id, inst in pairs(M.instances) do
+    if inst and inst.buf == buf then
+      M.default_target = id
+      return
+    end
+  end
+  local id_str = "buf_" .. buf
+  local win = vim.fn.bufwinid(buf)
+  M.instances[id_str] = {
+    id = id_str,
+    buf = buf,
+    win = win ~= -1 and win or nil,
+    job_id = vim.bo[buf].channel or vim.b[buf].terminal_job_id or 0,
+    title = id_str,
+    direction = "horizontal",
+  }
+  M.default_target = id_str
 end
 
 ---Interactive prompt to select or change target terminal (shows all open & hidden terminals)
@@ -348,6 +377,7 @@ function M.toggle(id, cmd, direction, title, focus)
   local dir = direction or inst.direction or config.options.direction or "float"
   local win = window_ui.create_window(inst.buf, dir, title or inst.title)
   inst.win = win
+  M.set_default_target(term_id)
 
   -- Listen for window close event to keep inst.win in sync
   vim.api.nvim_create_autocmd("WinClosed", {
@@ -547,6 +577,8 @@ function M.focus(id_or_buf, direction)
     end
   end
 
+  M.set_default_target(target_id)
+
   -- If window is already open and valid on screen, focus it directly
   if inst and inst.win and vim.api.nvim_win_is_valid(inst.win) then
     pcall(vim.api.nvim_set_current_win, inst.win)
@@ -633,7 +665,7 @@ function M.send(id, text)
   end
 
   local payload = text
-  if not raw and text:find("\n") and not text:match("^\27%[200~") then
+  if not raw and text:gsub("\r?\n$", ""):find("\n", 1, true) and not text:match("^\27%[200~") then
     local shell_helper = require("terminal_enhancement.core.shell_helper")
     payload = shell_helper.wrap_bracketed_paste(text)
   end
@@ -661,7 +693,9 @@ function M.send(id, text)
   local uv = vim.uv or vim.loop
   local start_time = uv.hrtime()
 
-  if inst.buf and vim.api.nvim_buf_is_valid(inst.buf) then
+  local features = require("terminal_enhancement.core.features")
+  if inst.buf and vim.api.nvim_buf_is_valid(inst.buf)
+    and (features.enabled(inst.buf, "status_bar") or features.enabled(inst.buf, "track_duration")) then
     local sticky = require("terminal_enhancement.ui.sticky_scroll")
     sticky.record_command(inst.buf, clean_cmd)
     if inst.win and vim.api.nvim_win_is_valid(inst.win) then
@@ -669,7 +703,8 @@ function M.send(id, text)
     end
 
     -- Asynchronously monitor execution completion to compute exact command duration
-    local max_polls = 600 -- up to 60s
+    if features.enabled(inst.buf, "track_duration") then
+    local max_polls = 240 -- up to ~60s at the backed-off interval
     local poll_count = 0
     local root_pid = process.get_terminal_pid(inst)
 
@@ -682,7 +717,8 @@ function M.send(id, text)
       local fg = process.get_foreground_process(inst)
       -- If still executing non-shell child process, continue polling
       if fg and fg.pid and fg.pid ~= root_pid then
-        vim.defer_fn(check_completion, 100)
+        -- Back off: fast for short commands, then 250ms for long-running ones (log streams)
+        vim.defer_fn(check_completion, poll_count < 10 and 100 or 250)
         return
       end
 
@@ -700,6 +736,7 @@ function M.send(id, text)
 
     vim.defer_fn(check_completion, 150)
   end
+  end -- track_duration
 end
 
 ---Kill and purge a terminal by ID or buffer number

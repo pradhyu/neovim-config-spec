@@ -20,9 +20,30 @@ function M.register(name, backend_module)
   backends[name] = backend_module
 end
 
----Auto-detect external multiplexer environment
+local function has_neovim_terminal()
+  local term = package.loaded["terminal_enhancement.core.terminal"]
+  if term and term.instances then
+    for _, inst in pairs(term.instances) do
+      if inst and inst.buf and vim.api.nvim_buf_is_valid(inst.buf) then
+        return true
+      end
+    end
+  end
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == "terminal" then
+      return true
+    end
+  end
+  return false
+end
+
+---Auto-detect terminal backend (prefers active Neovim terminals over outer emulator/multiplexer)
 ---@return string
 function M.auto_detect()
+  if has_neovim_terminal() then
+    return "neovim"
+  end
+
   if vim.env.TMUX and backends.tmux.is_available() then
     return "tmux"
   elseif vim.env.ZELLIJ and backends.zellij.is_available() then

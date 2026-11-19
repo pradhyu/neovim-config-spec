@@ -37,6 +37,9 @@ M.defaults = {
   auto_dedent = true,
   auto_newline = true,
   shell_continuation = "auto", -- "auto" (detects bash/zsh vs pwsh), "bash" (\), "powershell" (`)
+  -- Default join mode for :TermSendJoined when no argument is given:
+  -- "continuation" (auto \ or `), "single" (one line), "backslash" (\), "backtick" (`), "and" (&&)
+  send_join_mode = "continuation",
 
   -- Multiplexer & terminal backend ("auto", "neovim", "tmux", "zellij", "kitty", "wezterm", "snacks", "toggleterm")
   backend = "auto",
@@ -67,6 +70,21 @@ M.defaults = {
   },
 
   -- Terminal Lower Status Bar
+  -- Performance switches for optional features. Sending to a terminal is always on.
+  -- Toggle live per terminal: <leader>tL (lite mode), <leader>tF (feature picker),
+  -- :TermLite, :TermFeature <name> [on|off|toggle]
+  features = {
+    status_bar = true,      -- statusline / float footer
+    track_duration = true,  -- poll /proc after send to time the command
+    capture_output = true,  -- capture output into history after send
+    clipboard = true,       -- copy captured output to system clipboard
+    flash = true,           -- flash-highlight sent source lines
+  },
+  -- Per-terminal overrides keyed by terminal ID, e.g.
+  --   per_terminal = { logs = { lite = true } }                -- send-only terminal
+  --   per_terminal = { server = { status_bar = false, track_duration = false } }
+  per_terminal = {},
+
   status_bar = {
     enabled = true,
     show_line_info = true,

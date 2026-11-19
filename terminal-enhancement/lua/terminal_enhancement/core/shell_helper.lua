@@ -67,9 +67,9 @@ function M.dedent_lines(lines)
   return result
 end
 
----Format and join multi-line text with shell continuation characters or compound operators
+---Format and join multi-line text with shell continuation characters, single-line join, or compound operators
 ---@param text string
----@param mode? "raw"|"join_continuation"|"join_and"
+---@param mode? "raw"|"join_single"|"join_continuation"|"join_backslash"|"join_backtick"|"join_and"
 ---@param shell_type? "powershell"|"bash"
 ---@return string
 function M.format_multiline_command(text, mode, shell_type)
@@ -92,13 +92,28 @@ function M.format_multiline_command(text, mode, shell_type)
     lines = M.dedent_lines(lines)
   end
 
-  if mode == "join_continuation" then
+  if mode == "join_single" then
+    local joined = {}
+    for _, line in ipairs(lines) do
+      local clean_line = line:gsub("^%s+", ""):gsub("%s*[`\\]%s*$", ""):gsub("%s+$", "")
+      if clean_line ~= "" then
+        table.insert(joined, clean_line)
+      end
+    end
+    return table.concat(joined, " ")
+  elseif mode == "join_continuation" or mode == "join_backslash" or mode == "join_backtick" then
+    local char = cont_char
+    if mode == "join_backslash" then
+      char = "\\"
+    elseif mode == "join_backtick" then
+      char = "`"
+    end
     local joined = {}
     for i, line in ipairs(lines) do
-      -- Strip any existing trailing continuation character
-      local clean_line = line:gsub("%s*[" .. vim.pesc(cont_char) .. "%s\\]+$", "")
+      -- Strip any existing trailing continuation character (\ or `) and trailing whitespace
+      local clean_line = line:gsub("%s*[`\\]%s*$", ""):gsub("%s+$", "")
       if i < #lines then
-        table.insert(joined, clean_line .. " " .. cont_char)
+        table.insert(joined, clean_line .. " " .. char)
       else
         table.insert(joined, clean_line)
       end
@@ -107,7 +122,7 @@ function M.format_multiline_command(text, mode, shell_type)
   elseif mode == "join_and" then
     local joined = {}
     for _, line in ipairs(lines) do
-      local clean_line = line:gsub("%s*[%`\\]+$", ""):gsub("%s*&&%s*$", ""):gsub("%s*;%s*$", "")
+      local clean_line = line:gsub("^%s+", ""):gsub("%s*[`\\]+$", ""):gsub("%s*&&%s*$", ""):gsub("%s*;%s*$", ""):gsub("%s+$", "")
       if clean_line ~= "" then
         table.insert(joined, clean_line)
       end

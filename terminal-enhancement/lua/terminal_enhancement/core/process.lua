@@ -219,8 +219,10 @@ function M.get_direct_children(pid)
     end
   end
 
-  -- 2. Fallback to pgrep -P <pid>
-  if #children == 0 then
+  -- 2. Fallback to pgrep -P <pid> ONLY when /proc is unavailable (macOS/BSD).
+  -- On Linux an empty children list is authoritative; forking a blocking pgrep for
+  -- every leaf process froze the UI while output-heavy commands were being polled.
+  if #children == 0 and not handle then
     local ok, pgrep_out = pcall(vim.fn.system, { "pgrep", "-P", tostring(pid) })
     if ok and vim.v.shell_error == 0 and pgrep_out and pgrep_out ~= "" then
       for line in pgrep_out:gmatch("%d+") do

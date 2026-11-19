@@ -14,7 +14,7 @@ local ns_id = vim.api.nvim_create_namespace("terminal_enhancement_hl")
 function M.flash_range(bufnr, start_row, start_col, end_row, end_col, opts)
   opts = opts or config.options
   local hl_opts = opts.highlight or {}
-  if hl_opts.enabled == false then
+  if hl_opts.enabled == false or not require("terminal_enhancement.core.features").enabled(nil, "flash") then
     return
   end
 

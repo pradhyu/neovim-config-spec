@@ -154,6 +154,26 @@ vim.api.nvim_create_user_command("TermSend", function(opts)
     term_enh.send_file()
   elseif subcmd == "visual" then
     term_enh.send_visual()
+  elseif subcmd == "single" or subcmd == "one" then
+    local l1 = opts.range ~= 0 and opts.line1 or nil
+    local l2 = opts.range ~= 0 and opts.line2 or nil
+    term_enh.send_joined(l1, l2, "join_single")
+  elseif subcmd == "backslash" or subcmd == "\\" then
+    local l1 = opts.range ~= 0 and opts.line1 or nil
+    local l2 = opts.range ~= 0 and opts.line2 or nil
+    term_enh.send_joined(l1, l2, "join_backslash")
+  elseif subcmd == "backtick" or subcmd == "`" then
+    local l1 = opts.range ~= 0 and opts.line1 or nil
+    local l2 = opts.range ~= 0 and opts.line2 or nil
+    term_enh.send_joined(l1, l2, "join_backtick")
+  elseif subcmd == "and" or subcmd == "&&" then
+    local l1 = opts.range ~= 0 and opts.line1 or nil
+    local l2 = opts.range ~= 0 and opts.line2 or nil
+    term_enh.send_joined(l1, l2, "join_and")
+  elseif subcmd == "joined" or subcmd == "continuation" then
+    local l1 = opts.range ~= 0 and opts.line1 or nil
+    local l2 = opts.range ~= 0 and opts.line2 or nil
+    term_enh.send_joined(l1, l2, "join_continuation")
   elseif subcmd == "last" or subcmd == "outcome" then
     term_enh.show_last_output()
   elseif subcmd == "history" then
@@ -183,6 +203,11 @@ end, {
       "step",
       "file",
       "visual",
+      "single",
+      "backslash",
+      "backtick",
+      "continuation",
+      "and",
       "last",
       "outcome",
       "history",
@@ -237,15 +262,17 @@ vim.api.nvim_create_user_command("TermTogglePaste", function()
 end, { desc = "Toggle auto-pasting outcome into buffer" })
 
 vim.api.nvim_create_user_command("TermSendJoined", function(opts)
-  local mode = (opts.args == "and" or opts.args == "&&") and "join_and" or "join_continuation"
-  term_enh.send_joined(opts.line1, opts.line2, mode)
+  local arg = opts.args ~= "" and opts.args or nil
+  local l1 = opts.range ~= 0 and opts.line1 or nil
+  local l2 = opts.range ~= 0 and opts.line2 or nil
+  term_enh.send_joined(l1, l2, arg)
 end, {
   range = true,
   nargs = "?",
   complete = function()
-    return { "continuation", "and" }
+    return { "single", "continuation", "backslash", "backtick", "and" }
   end,
-  desc = "Send lines joined with line continuation (\\ or `) or &&",
+  desc = "Send lines combined into one line (single), with \\ or ` continuation, or &&",
 })
 
 vim.api.nvim_create_user_command("TermSelect", function()
@@ -695,3 +722,28 @@ end, {
 
 
 
+-- Performance feature switches (per terminal)
+vim.api.nvim_create_user_command("TermLite", function()
+  require("terminal_enhancement.core.features").toggle_lite()
+end, { desc = "Toggle lite mode (send-only, all optional features off) for current terminal" })
+
+vim.api.nvim_create_user_command("TermFeature", function(opts)
+  local features = require("terminal_enhancement.core.features")
+  local name, state = opts.fargs[1], opts.fargs[2]
+  if not name then
+    return features.pick()
+  end
+  local value = nil
+  if state == "on" then value = true elseif state == "off" then value = false end
+  features.set(nil, name, value)
+end, {
+  nargs = "*",
+  complete = function(_, line)
+    local n = #vim.split(line, "%s+")
+    if n <= 2 then
+      return require("terminal_enhancement.core.features").order
+    end
+    return { "on", "off", "toggle" }
+  end,
+  desc = "Toggle a performance feature for current terminal: :TermFeature [name] [on|off|toggle]",
+})

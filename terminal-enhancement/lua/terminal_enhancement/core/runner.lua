@@ -144,18 +144,65 @@ function M.send_visual(opts)
   execute_result(result, opts)
 end
 
+---Normalize join mode aliases into canonical mode names
+---@param mode? string
+---@return "raw"|"join_single"|"join_continuation"|"join_backslash"|"join_backtick"|"join_and"
+function M.normalize_join_mode(mode)
+  if not mode or mode == "" then
+    return "raw"
+  end
+  local m = mode:lower()
+  if m == "single" or m == "one" or m == "inline" or m == "join_single" then
+    return "join_single"
+  elseif m == "backslash" or m == "\\" or m == "bash" or m == "join_backslash" then
+    return "join_backslash"
+  elseif m == "backtick" or m == "`" or m == "pwsh" or m == "powershell" or m == "join_backtick" then
+    return "join_backtick"
+  elseif m == "and" or m == "&&" or m == "join_and" then
+    return "join_and"
+  elseif m == "continuation" or m == "cont" or m == "join_continuation" then
+    return "join_continuation"
+  end
+  return "raw"
+end
+
 ---Send visual selection or range (Legacy / command range compatible)
 ---@param line1? integer
 ---@param line2? integer
----@param mode? "raw"|"join_continuation"|"join_and"
+---@param mode? "raw"|"join_single"|"join_continuation"|"join_backslash"|"join_backtick"|"join_and"|string
 function M.send_selection(line1, line2, mode)
   local bufnr = vim.api.nvim_get_current_buf()
-  local s_line = line1 or vim.fn.line("'<")
-  local e_line = line2 or vim.fn.line("'>")
+  local norm_mode = M.normalize_join_mode(mode)
+  local s_line, e_line = line1, line2
 
-  if not line1 and (s_line == 0 or e_line == 0 or s_line > e_line) then
-    M.send_visual()
-    return
+  if not s_line then
+    local cur_mode = vim.fn.mode()
+    if cur_mode == "v" or cur_mode == "V" or cur_mode == "\22" then
+      local l1 = vim.fn.line("v")
+      local l2 = vim.fn.line(".")
+      s_line = math.min(l1, l2)
+      e_line = math.max(l1, l2)
+      -- Leave visual mode cleanly after capturing the selection
+      local esc = vim.api.nvim_replace_termcodes("<Esc>", true, false, true)
+      vim.api.nvim_feedkeys(esc, "n", false)
+    elseif norm_mode ~= "raw" then
+      -- Normal mode with a join mode: use enclosing code block / paragraph if available
+      local block = extractor.extract_block(bufnr, nil, config.options)
+      if block and block.range then
+        s_line = block.range.start_line
+        e_line = block.range.end_line
+      else
+        s_line = vim.fn.line(".")
+        e_line = s_line
+      end
+    else
+      s_line = vim.fn.line("'<")
+      e_line = vim.fn.line("'>")
+      if s_line == 0 or e_line == 0 or s_line > e_line then
+        M.send_visual()
+        return
+      end
+    end
   end
 
   local lines = utils.get_buf_lines(bufnr, s_line, e_line)
@@ -167,14 +214,23 @@ function M.send_selection(line1, line2, mode)
   local sanitized = sanitizer.sanitize_lines(lines, filetype)
   local text = table.concat(sanitized, "\n")
 
-  if mode == "join_continuation" or mode == "join_and" then
+  local payload
+  if norm_mode ~= "raw" then
     local inst = terminal.instances[terminal.default_target or "default"]
     local shell_type = shell_helper.detect_shell_type(inst)
-    text = shell_helper.format_multiline_command(text, mode, shell_type)
+    text = shell_helper.format_multiline_command(text, norm_mode, shell_type)
+    payload = text
+    if config.options.bracketed_paste ~= false and payload:find("\n", 1, true) then
+      payload = sanitizer.wrap_bracketed_paste(payload)
+    end
+    if config.options.auto_newline ~= false and not payload:match("\n$") then
+      payload = payload .. "\n"
+    end
+  else
+    payload = sanitizer.format_payload(sanitized, nil, filetype)
   end
 
   highlighter.flash_lines(bufnr, s_line, e_line)
-  local payload = sanitizer.format_payload(sanitized, nil, filetype)
 
   local entry = history.add_entry({
     src_bufnr = bufnr,
@@ -192,12 +248,13 @@ function M.send_selection(line1, line2, mode)
   end, entry and entry.id or nil)
 end
 
----Send lines joined with line continuation (\ or `)
+---Send lines joined as one line, with line continuation (\ or `), or with &&
 ---@param line1? integer
 ---@param line2? integer
----@param mode? "join_continuation"|"join_and"
+---@param mode? string
 function M.send_joined(line1, line2, mode)
-  M.send_selection(line1, line2, mode or "join_continuation")
+  local default_mode = config.options.send_join_mode or "continuation"
+  M.send_selection(line1, line2, M.normalize_join_mode(mode or default_mode))
 end
 
 ---Run arbitrary command string in a floating terminal

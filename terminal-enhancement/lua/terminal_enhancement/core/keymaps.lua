@@ -187,6 +187,33 @@ function M.setup()
     require("terminal_enhancement.ui.tmux_picker").open_project_picker()
   end, { desc = "Instant Tmux Project / Zoxide Session" })
 
+  -- Send lines joined (single line, backslash \, backtick `, or &&)
+  -- Uses <leader>tj* (not <leader>ts*) so <leader>ts in visual mode fires with zero timeoutlen delay
+  vim.keymap.set({ "n", "v" }, "<leader>tj1", function()
+    require("terminal_enhancement.core.runner").send_joined(nil, nil, "join_single")
+  end, { desc = "Send lines combined into one line" })
+
+  vim.keymap.set({ "n", "v" }, "<leader>tj\\", function()
+    require("terminal_enhancement.core.runner").send_joined(nil, nil, "join_backslash")
+  end, { desc = "Send lines as multi-line with \\ continuation" })
+
+  vim.keymap.set({ "n", "v" }, "<leader>tj`", function()
+    require("terminal_enhancement.core.runner").send_joined(nil, nil, "join_backtick")
+  end, { desc = "Send lines as multi-line with ` continuation (PowerShell)" })
+
+  vim.keymap.set({ "n", "v" }, "<leader>tj&", function()
+    require("terminal_enhancement.core.runner").send_joined(nil, nil, "join_and")
+  end, { desc = "Send lines chained with &&" })
+
+  -- Performance switches for the current terminal
+  vim.keymap.set("n", "<leader>tL", function()
+    require("terminal_enhancement.core.features").toggle_lite()
+  end, { desc = "Terminal Lite mode toggle (send only)" })
+
+  vim.keymap.set("n", "<leader>tF", function()
+    require("terminal_enhancement.core.features").pick()
+  end, { desc = "Terminal feature toggles (performance)" })
+
   -- Toggle Terminal Zoom / Maximize
   vim.keymap.set("n", "<leader>tz", function()
     require("terminal_enhancement.ui.window").toggle_zoom()

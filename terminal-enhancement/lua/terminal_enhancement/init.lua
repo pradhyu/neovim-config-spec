@@ -37,6 +37,7 @@ function M.setup(user_opts)
     callback = function(args)
       local buf = args.buf
       setup_term_buffer(buf)
+      terminal.set_default_from_buf(buf)
       if config.options.auto_insert then
         vim.cmd("startinsert")
       end
@@ -48,6 +49,16 @@ function M.setup(user_opts)
     pattern = { "terminal", "sidekick_terminal" },
     callback = function(args)
       setup_term_buffer(args.buf)
+    end,
+  })
+
+  -- Keep default send target synced with whichever terminal you switched to
+  vim.api.nvim_create_autocmd({ "BufEnter", "TermEnter" }, {
+    group = augroup,
+    callback = function(args)
+      if vim.api.nvim_buf_is_valid(args.buf) and vim.bo[args.buf].buftype == "terminal" then
+        terminal.set_default_from_buf(args.buf)
+      end
     end,
   })
 end
