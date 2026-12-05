@@ -820,3 +820,14 @@ end, {
   end,
   desc = "View current or saved terminal <buffer_name>.log lazily on demand",
 })
+
+vim.api.nvim_create_user_command("TermLogPrune", function(opts)
+  local ls = require("terminal_enhancement.core.lazy_scrollback")
+  local days = opts.args ~= "" and tonumber(opts.args) or nil
+  local removed = ls.prune_old_logs(days)
+  local effective = days or (config.options.lazy_scrollback and config.options.lazy_scrollback.retention_days) or 7
+  vim.notify(string.format("[TermEnhance] Pruned %d terminal log(s) older than %s day(s).", removed, tostring(effective)), vim.log.levels.INFO)
+end, {
+  nargs = "?",
+  desc = "Prune saved terminal logs older than N days (default: config.lazy_scrollback.retention_days)",
+})

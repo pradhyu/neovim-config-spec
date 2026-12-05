@@ -122,6 +122,26 @@ assert_eq(vim.bo[inst.buf].scrollback, 500, "Terminal scrollback should be 500")
 assert_true(live_lines <= 600, "Live terminal buffer exceeded bound: " .. live_lines)
 print(string.format("✓ E2E terminal stayed lean (%d live lines) while spooling to disk", live_lines))
 
+print(">>> [Test 7] Log retention pruning (retention_days = 7 vs 0)...")
+local old_date = os.date("%Y-%m-%d", os.time() - (10 * 86400))
+local recent_date = os.date("%Y-%m-%d", os.time() - (3 * 86400))
+local old_file = tmp_dir .. "/" .. old_date .. "_stale.log"
+local recent_file = tmp_dir .. "/" .. recent_date .. "_recent.log"
+for _, p in ipairs({ old_file, recent_file }) do
+  local f = assert(io.open(p, "w"))
+  f:write("test\n")
+  f:close()
+end
+-- retention_days = 0 disables pruning
+assert_eq(ls.prune_old_logs(0), 0, "retention_days=0 should not prune anything")
+assert_true(vim.uv.fs_stat(old_file) ~= nil, "Old log should remain when retention_days=0")
+-- retention_days = 7 prunes 10-day-old file, keeps 3-day-old file
+local pruned = ls.prune_old_logs(7)
+assert_true(pruned >= 1, "Expected at least 1 old log pruned")
+assert_true(vim.uv.fs_stat(old_file) == nil, "10-day-old log should be deleted")
+assert_true(vim.uv.fs_stat(recent_file) ~= nil, "3-day-old log should be kept")
+print(string.format("✓ Retention pruning passed (pruned %d old log(s), kept recent)", pruned))
+
 vim.fn.delete(tmp_dir, "rf")
 
 print("\n====================================================")

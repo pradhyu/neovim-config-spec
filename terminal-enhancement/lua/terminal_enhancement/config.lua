@@ -41,8 +41,9 @@ M.defaults = {
     flush_interval_ms = 150,        -- Async disk flush debounce
     flush_threshold_bytes = 64 * 1024,
     auto_open_on_top = true,        -- Auto-open paged scrollback when scrolling past line 1 in Normal mode
-    keep_logs = true,               -- Keep <buffer_name>.log files on disk after terminal closes so you can view them later
-    strip_ansi_on_write = true,     -- Write clean plain text (no ANSI escape noise) to <buffer_name>.log
+    keep_logs = true,               -- Keep <YYYY-MM-DD>_<buffer_name>.log files on disk after terminal closes
+    retention_days = 7,             -- Auto-prune logs older than N days (7 = last 7 days; 0 or nil = keep forever)
+    strip_ansi_on_write = true,     -- Write clean plain text (no ANSI escape noise) to log files
     log_dir = nil,                  -- Custom log directory (nil = stdpath("state")/terminal-enhancement/logs)
   },
   smart_navigation = true,

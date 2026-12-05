@@ -41,6 +41,7 @@ local function get_opts()
     flush_threshold_bytes = ls.flush_threshold_bytes or (64 * 1024),
     auto_open_on_top = ls.auto_open_on_top ~= false,
     keep_logs = ls.keep_logs ~= false,
+    retention_days = ls.retention_days ~= nil and ls.retention_days or 7,
     strip_ansi_on_write = ls.strip_ansi_on_write ~= false,
     log_dir = ls.log_dir,
   }
@@ -219,6 +220,72 @@ local function flush_spool(spool, cb)
   end)
 end
 
+local pruned_once = false
+
+---Prune saved `.log` files older than `retention_days` (default from config: 7 days; 0/nil disables pruning).
+---Checks YYYY-MM-DD filename prefix first, falling back to file mtime. Never unlinks an actively open spool.
+---@param days? integer
+---@return integer removed_count
+function M.prune_old_logs(days)
+  local opts = get_opts()
+  local retention = days ~= nil and days or opts.retention_days
+  if type(retention) ~= "number" or retention <= 0 then
+    return 0
+  end
+
+  local dir = M.get_log_dir()
+  local handle = uv.fs_scandir(dir)
+  if not handle then
+    return 0
+  end
+
+  local active_paths = {}
+  for _, sp in pairs(M.spools) do
+    if sp and not sp.closed and sp.path then
+      active_paths[sp.path] = true
+    end
+  end
+
+  local cutoff = os.time() - (retention * 86400)
+  local removed = 0
+
+  while true do
+    local name, typ = uv.fs_scandir_next(handle)
+    if not name then
+      break
+    end
+    if (typ == "file" or typ == nil) and name:match("%.log$") then
+      local full = join_path(dir, name)
+      if not active_paths[full] then
+        local file_ts = nil
+        local y, m, d = name:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)_")
+        if y and m and d then
+          file_ts = os.time({
+            year = tonumber(y),
+            month = tonumber(m),
+            day = tonumber(d),
+            hour = 23,
+            min = 59,
+            sec = 59,
+          })
+        else
+          local st = uv.fs_stat(full)
+          file_ts = st and st.mtime and st.mtime.sec or nil
+        end
+
+        if file_ts and file_ts < cutoff then
+          local ok = pcall(uv.fs_unlink, full)
+          if ok then
+            removed = removed + 1
+          end
+        end
+      end
+    end
+  end
+
+  return removed
+end
+
 ---Create an async disk spool for a terminal buffer
 ---@param buf integer
 ---@param term_id? string
@@ -241,6 +308,12 @@ function M.attach(buf, term_id)
   end
 
   local dir = M.get_log_dir()
+  if not pruned_once then
+    pruned_once = true
+    vim.schedule(function()
+      pcall(M.prune_old_logs)
+    end)
+  end
   local filename = M._log_filename(buf, term_id)
   local path = join_path(dir, filename)
 
