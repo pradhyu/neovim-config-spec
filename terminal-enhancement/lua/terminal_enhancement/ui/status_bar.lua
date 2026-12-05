@@ -155,6 +155,135 @@ local function escape_stl(s)
   return (tostring(s or ""):gsub("%%", "%%%%"))
 end
 
+---Extract the command typed at a shell prompt line (bash, zsh, fish, PowerShell, cmd.exe)
+---@param line string
+---@return string|nil
+function M._extract_prompt_command(line)
+  if type(line) ~= "string" or line == "" then
+    return nil
+  end
+  local trimmed = vim.trim(line)
+  if trimmed == "" then
+    return nil
+  end
+
+  -- PowerShell prompt: `PS C:\Users\pk> dir /s`
+  local ps_cmd = trimmed:match("^PS%s+[^>]*>%s*(.+)$")
+  if ps_cmd then
+    ps_cmd = vim.trim(ps_cmd)
+    return ps_cmd ~= "" and ps_cmd or nil
+  end
+
+  -- Windows cmd.exe prompt: `C:\Users\pk> dir /s`
+  local cmd_exe = trimmed:match("^[A-Za-z]:\\[^>]*>%s*(.+)$")
+  if cmd_exe then
+    cmd_exe = vim.trim(cmd_exe)
+    return cmd_exe ~= "" and cmd_exe or nil
+  end
+
+  -- POSIX / Starship / Fish / Oh-My-Zsh prompts:
+  -- e.g. `user@host:~/proj$ find /`, `❯ git status`, `➜  proj git:(main) cargo test`, `% ls`
+  for _, sym in ipairs({ "❯", "➜", "λ", "%$", "#", "%%", ">" }) do
+    local prefix, rest = trimmed:match("^(.-)" .. sym .. "%s+(.+)$")
+    if prefix ~= nil and rest and #prefix <= 80 then
+      local cleaned = vim.trim(rest)
+      if cleaned ~= "" then
+        return cleaned
+      end
+    end
+  end
+
+  return nil
+end
+
+---Format the top breadcrumb string for split/normal terminal windows (static winbar, zero per-redraw eval)
+---@param buf integer
+---@return string
+function M.render_breadcrumb(buf)
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return ""
+  end
+
+  local bc_opts = (config.options and config.options.command_breadcrumb) or {}
+  if bc_opts.enabled == false then
+    return ""
+  end
+
+  local max_len = bc_opts.max_length or 60
+  local cache = term_status_cache[buf] or {}
+  local cwd = escape_stl(cache.cwd or get_terminal_directory(buf))
+  local last_cmd = cache.cmd or ""
+  local duration = escape_stl(cache.duration or "")
+  local name = escape_stl(cache.internal_name or get_internal_name(buf))
+
+  local parts = {}
+  table.insert(parts, string.format(" %%#Keyword#󰆍 %s%%#StatusLine#", name))
+  if cwd ~= "" then
+    table.insert(parts, string.format(" %%#Comment#› %%#Directory#📁 %s%%#StatusLine#", cwd))
+  end
+
+  if last_cmd ~= "" then
+    local c = last_cmd:gsub("\n.*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if #c > max_len then
+      c = c:sub(1, max_len - 3) .. "..."
+    end
+    table.insert(parts, string.format(" %%#Comment#› %%#Title#⚡ %s%%#StatusLine#", escape_stl(c)))
+  end
+
+  if duration ~= "" then
+    table.insert(parts, string.format(" %%#DiagnosticInfo#⏱️ %s%%#StatusLine#", duration))
+  end
+
+  return table.concat(parts) .. " "
+end
+
+---Format the top title breadcrumb for floating terminal windows
+---@param buf integer
+---@return string|nil
+function M.render_float_title(buf)
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return nil
+  end
+
+  local bc_opts = (config.options and config.options.command_breadcrumb) or {}
+  if bc_opts.enabled == false then
+    return nil
+  end
+
+  local max_len = bc_opts.max_length or 60
+  local cache = term_status_cache[buf] or {}
+  local last_cmd = cache.cmd or ""
+  local duration = cache.duration or ""
+  local name = cache.internal_name or get_internal_name(buf)
+  local cwd = cache.cwd or get_terminal_directory(buf)
+
+  if last_cmd ~= "" then
+    local c = last_cmd:gsub("\n.*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if #c > max_len then
+      c = c:sub(1, max_len - 3) .. "..."
+    end
+    local dur_part = duration ~= "" and ("  ⏱️ " .. duration) or ""
+    local cwd_part = cwd ~= "" and (" 📁 " .. cwd .. " ›") or ""
+    return string.format(" 󰆍 %s ›%s ⚡ %s%s ", name, cwd_part, c, dur_part)
+  end
+
+  return nil
+end
+
+---Capture the command on the current cursor line (called on <CR> in terminal mode)
+---@param buf integer
+---@param line string
+function M.record_typed_line(buf, line)
+  local bc_opts = (config.options and config.options.command_breadcrumb) or {}
+  if bc_opts.enabled == false or bc_opts.capture_typed == false then
+    return
+  end
+  local cmd = M._extract_prompt_command(line)
+  if cmd then
+    M.record_command(buf, cmd)
+  end
+end
+
 ---Format a clean lower status bar string for a terminal window/buffer
 ---@param buf integer
 ---@return string
@@ -275,18 +404,28 @@ function M.update_window(win, buf)
 
   local cfg = vim.api.nvim_win_get_config(win)
   if cfg.relative and cfg.relative ~= "" then
-    -- Floating Window: render into border footer (never overridden by Lualine/global statusline)
+    -- Floating Window: render top command breadcrumb in title + status in border footer
     local footer_text = M.render_float_footer(buf)
-    pcall(vim.api.nvim_win_set_config, win, {
+    local win_cfg = {
       footer = footer_text,
       footer_pos = "left",
-    })
+    }
+    local title_bc = M.render_float_title(buf)
+    if title_bc and title_bc ~= "" then
+      win_cfg.title = title_bc
+      win_cfg.title_pos = "left"
+    end
+    pcall(vim.api.nvim_win_set_config, win, win_cfg)
     pcall(vim.api.nvim_set_option_value, "winbar", "", { win = win })
   else
-    -- Split / Normal Window: assign pre-rendered static string (ZERO per-redraw Lua evals under heavy log output)
+    -- Split / Normal Window: pre-rendered static winbar (top command breadcrumb) + statusline
+    -- (ZERO per-redraw Lua evals under heavy log output)
     local rendered = M.render(buf)
     pcall(vim.api.nvim_set_option_value, "statusline", rendered, { win = win })
-    if vim.o.laststatus == 3 then
+    local bc = M.render_breadcrumb(buf)
+    if bc ~= "" then
+      pcall(vim.api.nvim_set_option_value, "winbar", bc, { win = win })
+    elseif vim.o.laststatus == 3 then
       pcall(vim.api.nvim_set_option_value, "winbar", rendered, { win = win })
     end
   end

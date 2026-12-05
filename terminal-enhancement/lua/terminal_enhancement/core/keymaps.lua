@@ -82,6 +82,28 @@ function M.attach_to_buffer(buf, win)
     require("terminal_enhancement.core.lazy_scrollback").open_viewer(buf)
   end)
 
+  -- Capture commands typed directly in the terminal on <CR> to update top command breadcrumb
+  -- (reads 1 line synchronously before <CR> executes, updates UI via vim.schedule; zero overhead on stdout)
+  vim.keymap.set("t", "<CR>", function()
+    local bc_opts = (config.options and config.options.command_breadcrumb) or {}
+    if bc_opts.enabled ~= false and bc_opts.capture_typed ~= false and vim.api.nvim_buf_is_valid(buf) then
+      local ok_cur, cur = pcall(vim.api.nvim_win_get_cursor, 0)
+      if ok_cur and cur and cur[1] and cur[1] >= 1 then
+        local ok_l, lines = pcall(vim.api.nvim_buf_get_lines, buf, cur[1] - 1, cur[1], false)
+        local line = ok_l and lines and lines[1] or nil
+        if line and line ~= "" then
+          vim.schedule(function()
+            if vim.api.nvim_buf_is_valid(buf) then
+              require("terminal_enhancement.ui.status_bar").record_typed_line(buf, line)
+            end
+          end)
+        end
+      end
+    end
+    return "<CR>"
+  end, { buffer = buf, expr = true, silent = true, noremap = true })
+  attached["t\0<CR>"] = { "t", "<CR>" }
+
   vim.b[buf].term_enhance_attached_keymaps = attached
 end
 

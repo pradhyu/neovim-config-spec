@@ -142,6 +142,31 @@ assert_true(vim.uv.fs_stat(old_file) == nil, "10-day-old log should be deleted")
 assert_true(vim.uv.fs_stat(recent_file) ~= nil, "3-day-old log should be kept")
 print(string.format("✓ Retention pruning passed (pruned %d old log(s), kept recent)", pruned))
 
+print(">>> [Test 8] Top command breadcrumb (bash/zsh/PowerShell/cmd + float title & split winbar)...")
+local sb = require("terminal_enhancement.ui.status_bar")
+assert_eq(sb._extract_prompt_command("pk@arch:~/git/spec$ find /usr"), "find /usr", "bash prompt extraction")
+assert_eq(sb._extract_prompt_command("❯ git status -sb"), "git status -sb", "starship/zsh prompt extraction")
+assert_eq(sb._extract_prompt_command("PS C:\\Users\\pk> Get-ChildItem -Recurse"), "Get-ChildItem -Recurse", "PowerShell prompt extraction")
+assert_eq(sb._extract_prompt_command("C:\\Projects> dir /s"), "dir /s", "Windows cmd.exe prompt extraction")
+assert_eq(sb._extract_prompt_command("   "), nil, "blank line returns nil")
+
+-- Floating window title breadcrumb
+sb.record_command(inst.buf, "cargo test --all", "1.4s")
+local fcfg = vim.api.nvim_win_get_config(inst.win)
+local title_str = type(fcfg.title) == "table" and table.concat(vim.tbl_map(function(c) return c[1] end, fcfg.title)) or tostring(fcfg.title or "")
+assert_true(title_str:find("cargo test --all", 1, true) ~= nil, "Float title missing command breadcrumb: " .. title_str)
+assert_true(title_str:find("1.4s", 1, true) ~= nil, "Float title missing duration: " .. title_str)
+
+-- Split window winbar breadcrumb
+vim.cmd("botright 10split")
+local swin = vim.api.nvim_get_current_win()
+vim.api.nvim_win_set_buf(swin, inst.buf)
+sb.update_window(swin, inst.buf)
+local wb = vim.api.nvim_get_option_value("winbar", { win = swin })
+assert_true(wb:find("cargo test --all", 1, true) ~= nil, "Split winbar missing command breadcrumb: " .. wb)
+pcall(vim.api.nvim_win_close, swin, true)
+print("✓ Top command breadcrumb passed (float title + split winbar)")
+
 vim.fn.delete(tmp_dir, "rf")
 
 print("\n====================================================")

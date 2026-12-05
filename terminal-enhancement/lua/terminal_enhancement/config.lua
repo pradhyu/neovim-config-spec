@@ -107,6 +107,11 @@ M.defaults = {
     show_line_info = true,
     show_shell_badge = true,
   },
+  command_breadcrumb = {
+    enabled = true,       -- Show last fired command as a breadcrumb at the top (float title / split winbar)
+    max_length = 60,      -- Truncate very long commands in the top breadcrumb
+    capture_typed = true, -- Also capture commands typed directly in the terminal on <CR>
+  },
   sticky_scroll = {
     enabled = false, -- Sticky winbar disabled to prevent flickering
   },
