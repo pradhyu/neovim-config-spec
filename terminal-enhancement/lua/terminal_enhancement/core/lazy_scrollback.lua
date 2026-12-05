@@ -40,6 +40,9 @@ local function get_opts()
     flush_interval_ms = ls.flush_interval_ms or 150,
     flush_threshold_bytes = ls.flush_threshold_bytes or (64 * 1024),
     auto_open_on_top = ls.auto_open_on_top ~= false,
+    keep_logs = ls.keep_logs ~= false,
+    strip_ansi_on_write = ls.strip_ansi_on_write ~= false,
+    log_dir = ls.log_dir,
   }
 end
 
@@ -66,32 +69,60 @@ local function join_path(...)
   return table.concat({ ... }, sep)
 end
 
----Ensure the spool directory exists
+---Ensure the log directory exists (cross-platform: Linux, macOS, Windows)
 ---@return string
-local function ensure_spool_dir()
-  local dir = join_path(vim.fn.stdpath("cache"), "terminal-enhancement", "scrollback")
+function M.get_log_dir()
+  local opts = get_opts()
+  local dir = opts.log_dir or join_path(vim.fn.stdpath("state"), "terminal-enhancement", "logs")
   if vim.fn.isdirectory(dir) == 0 then
     pcall(vim.fn.mkdir, dir, "p")
   end
   return dir
 end
 
+---Build a clean `<YYYY-MM-DD>_<buffer_name>.log` filename from a buffer and optional term_id
+---@param buf integer
+---@param term_id? string
+---@return string
+function M._log_filename(buf, term_id)
+  local raw = ""
+  if buf and vim.api.nvim_buf_is_valid(buf) then
+    raw = vim.api.nvim_buf_get_name(buf) or ""
+  end
+  -- Strip `term://` prefix if present (e.g. `term://default` -> `default`)
+  raw = raw:gsub("^term://", "")
+  if raw == "" then
+    raw = term_id or ("terminal_" .. tostring(buf or 0))
+  end
+  local base = M._sanitize_filename(raw)
+  local date = os.date("%Y-%m-%d")
+  return string.format("%s_%s.log", date, base)
+end
+
 ---Strip ANSI escape sequences and normalize CRLF/CR for clean display
+---Fast-paths plain text (no ESC / CR bytes) using C memchr via string.find.
 ---@param text string
 ---@return string
 function M._clean_chunk(text)
   if not text or text == "" then
     return ""
   end
-  -- Normalize Windows CRLF first, then strip CSI/OSC/charset escapes and stray CR
   local s = text
-    :gsub("\r\n", "\n")
-    :gsub("\27%[[0-9;?]*[ -/]*[@-~]", "")
-    :gsub("\27%][^\7\27]*[\7]", "")
-    :gsub("\27%][^\27]*\27\\", "")
-    :gsub("\27%([0-9A-Za-z]", "")
-    :gsub("\27[=>]", "")
-    :gsub("\r", "")
+  local has_cr = s:find("\r", 1, true) ~= nil
+  if has_cr then
+    s = s:gsub("\r\n", "\n")
+  end
+  if s:find("\27", 1, true) ~= nil then
+    s = s
+      :gsub("\27%[[0-9;?]*[ -/]*[@-~]", "")
+      :gsub("\27%][^\7\27]*[\7]", "")
+      :gsub("\27%][^\27]*\27\\", "")
+      :gsub("\27%([0-9A-Za-z]", "")
+      :gsub("\27[=>]", "")
+  end
+  if has_cr and s:find("\r", 1, true) ~= nil then
+    s = s:gsub("\r", "")
+  end
   return s
 end
 
@@ -121,7 +152,7 @@ end
 ---@param spool LazySpool
 ---@param cb? fun()
 local function flush_spool(spool, cb)
-  if not spool or spool.closed or not spool.fd then
+  if not spool or (spool.closed and not spool.close_after_flush) or not spool.fd then
     if cb then cb() end
     return
   end
@@ -139,6 +170,9 @@ local function flush_spool(spool, cb)
   spool.pending_bytes = 0
 
   local opts = get_opts()
+  if opts.strip_ansi_on_write then
+    payload = M._clean_chunk(payload)
+  end
   if spool.total_bytes >= opts.max_bytes then
     spool.truncated = true
     if cb then cb() end
@@ -158,12 +192,27 @@ local function flush_spool(spool, cb)
   uv.fs_write(spool.fd, payload, write_offset, function(err)
     spool.flushing = false
     if err then
-      -- Ignore transient write errors; never crash the terminal
+      if spool.close_after_flush then
+        local fd = spool.fd
+        spool.fd = nil
+        if fd then pcall(uv.fs_close, fd) end
+        if spool.unlink_after_close and spool.path then
+          pcall(uv.fs_unlink, spool.path)
+        end
+      end
       if cb then vim.schedule(cb) end
       return
     end
-    if not spool.closed and #spool.pending > 0 then
+    if #spool.pending > 0 and not spool.truncated then
       flush_spool(spool, cb)
+    elseif spool.close_after_flush then
+      local fd = spool.fd
+      spool.fd = nil
+      if fd then pcall(uv.fs_close, fd) end
+      if spool.unlink_after_close and spool.path then
+        pcall(uv.fs_unlink, spool.path)
+      end
+      if cb then vim.schedule(cb) end
     elseif cb then
       vim.schedule(cb)
     end
@@ -191,10 +240,18 @@ function M.attach(buf, term_id)
     return M.spools[buf]
   end
 
-  local dir = ensure_spool_dir()
-  local safe_id = M._sanitize_filename(term_id or ("buf_" .. buf))
-  local unique = string.format("%s_%d_%d.log", safe_id, vim.fn.getpid(), math.floor(uv.hrtime() % 1000000000))
-  local path = join_path(dir, unique)
+  local dir = M.get_log_dir()
+  local filename = M._log_filename(buf, term_id)
+  local path = join_path(dir, filename)
+
+  -- Avoid clobbering another currently active terminal with the same buffer name
+  for other_buf, other_sp in pairs(M.spools) do
+    if other_buf ~= buf and not other_sp.closed and other_sp.path == path then
+      local stem = filename:gsub("%.log$", "")
+      path = join_path(dir, string.format("%s_buf%d.log", stem, buf))
+      break
+    end
+  end
 
   -- Open with O_CREAT|O_WRONLY|O_TRUNC (0600 / 384). On Windows libuv sets FILE_SHARE_READ|WRITE automatically.
   local fd, err = uv.fs_open(path, "w", 384)
@@ -269,12 +326,18 @@ function M.attach(buf, term_id)
   return spool
 end
 
----Append raw stdout lines from jobstart on_stdout into the async spool (zero regex, zero sync I/O)
+---Append raw stdout lines from jobstart on_stdout into the async spool (zero sync I/O)
 ---@param buf integer
 ---@param data string[]
 function M.on_stdout(buf, data)
   local spool = M.spools[buf]
   if not spool or spool.closed or spool.truncated or not data or #data == 0 then
+    return
+  end
+
+  local opts = get_opts()
+  if (spool.total_bytes + spool.pending_bytes) >= opts.max_bytes then
+    spool.truncated = true
     return
   end
 
@@ -287,7 +350,6 @@ function M.on_stdout(buf, data)
   table.insert(spool.pending, chunk)
   spool.pending_bytes = spool.pending_bytes + #chunk
 
-  local opts = get_opts()
   if spool.pending_bytes >= opts.flush_threshold_bytes then
     flush_spool(spool)
     return
@@ -308,17 +370,62 @@ function M.on_stdout(buf, data)
   end
 end
 
----Close and unlink a terminal's spool file (Windows-safe: closes fd BEFORE unlinking)
+---Get the log file path for a terminal buffer
+---@param buf? integer
+---@return string|nil
+function M.get_log_path(buf)
+  local features = require("terminal_enhancement.core.features")
+  local target_buf = features.resolve_term_buf(buf)
+  if not target_buf then
+    return nil
+  end
+  local spool = M.spools[target_buf]
+  return spool and spool.path or nil
+end
+
+---Close a terminal's log spool (flushes remaining bytes, closes fd cleanly on Windows,
+---and keeps `<buffer_name>.log` on disk when `keep_logs = true`)
 ---@param buf integer
-function M.detach(buf)
+---@param force_delete? boolean
+function M.detach(buf, force_delete)
   local spool = M.spools[buf]
   if not spool then
     return
   end
   M.spools[buf] = nil
-  spool.closed = true
   stop_timer(spool.flush_timer)
   spool.flush_timer = nil
+
+  local opts = get_opts()
+  local should_unlink = (force_delete or not opts.keep_logs)
+
+  -- If an async write is currently in flight, defer closing the fd until it completes
+  -- so we never race with fs_write (prevents EBADF & dropped tail bytes on fast-exiting commands).
+  if spool.flushing and spool.fd then
+    spool.closed = true
+    spool.close_after_flush = true
+    spool.unlink_after_close = should_unlink
+    pcall(vim.api.nvim_del_augroup_by_name, "TermEnhanceLazySpool_" .. buf)
+    return
+  end
+
+  -- Synchronously flush any remaining queued bytes before closing so the tail of the log isn't lost
+  if spool.fd and #spool.pending > 0 and not spool.truncated then
+    local payload = table.concat(spool.pending)
+    if opts.strip_ansi_on_write then
+      payload = M._clean_chunk(payload)
+    end
+    local remaining = opts.max_bytes - spool.total_bytes
+    if remaining > 0 then
+      if #payload > remaining then
+        payload = payload:sub(1, remaining)
+      end
+      pcall(uv.fs_write, spool.fd, payload, spool.total_bytes)
+      spool.total_bytes = spool.total_bytes + #payload
+    end
+  end
+
+  spool.closed = true
   spool.pending = {}
   spool.pending_bytes = 0
 
@@ -331,7 +438,8 @@ function M.detach(buf)
   if fd then
     pcall(uv.fs_close, fd)
   end
-  if path and path ~= "" then
+
+  if should_unlink and path and path ~= "" then
     pcall(uv.fs_unlink, path)
   end
 end
@@ -431,9 +539,10 @@ local function render_viewer_page(vbuf, vwin, offset, jump_pos)
   if vwin and vim.api.nvim_win_is_valid(vwin) then
     local cfg = vim.api.nvim_win_get_config(vwin)
     if cfg.relative and cfg.relative ~= "" then
+      local fname = vim.fn.fnamemodify(vst.path, ":t")
       local title = string.format(
-        " Scrollback [%s] %d%%–%d%% of %s (%d lines loaded) ",
-        vst.term_id, pct_start, pct_end, format_bytes(fsize), #lines
+        " %s (%d%%–%d%% of %s • %d lines loaded) ",
+        fname, pct_start, pct_end, format_bytes(fsize), #lines
       )
       local footer = " [ / <C-b>: Older │ ] / <C-f>: Newer │ gg: Start │ G: Latest │ q: Back to Live "
       pcall(vim.api.nvim_win_set_config, vwin, {
@@ -449,11 +558,179 @@ local function render_viewer_page(vbuf, vwin, offset, jump_pos)
   end
 end
 
----Open the lazy paged scrollback viewer for a terminal buffer
----@param buf? integer
-function M.open_viewer(buf)
+---Open the lazy paged viewer on any log file path (never loads the entire file into memory)
+---@param path string
+---@param label? string
+---@param term_buf? integer
+function M.open_log_file(path, label, term_buf)
+  if not path or path == "" or not uv.fs_stat(path) then
+    vim.notify("[TermEnhance] Terminal log file not found: " .. tostring(path), vim.log.levels.WARN)
+    return nil
+  end
+
+  local opts = get_opts()
+  local st = uv.fs_stat(path)
+  local fsize = (st and st.size) or 0
+  local start_off = math.max(0, fsize - opts.page_bytes)
+
+  local vbuf = vim.api.nvim_create_buf(false, true)
+  vim.bo[vbuf].buftype = "nofile"
+  vim.bo[vbuf].bufhidden = "wipe"
+  vim.bo[vbuf].swapfile = false
+  vim.bo[vbuf].filetype = "terminal_scrollback"
+
+  local cols = vim.o.columns
+  local rows = vim.o.lines - vim.o.cmdheight
+  local width = math.floor(cols * 0.90)
+  local height = math.floor(rows * 0.85)
+  local row = math.max(1, math.floor((rows - height) / 2))
+  local col = math.max(1, math.floor((cols - width) / 2))
+
+  local vwin = vim.api.nvim_open_win(vbuf, true, {
+    relative = "editor",
+    width = width,
+    height = height,
+    row = row,
+    col = col,
+    style = "minimal",
+    border = "rounded",
+    title = " Lazy Scrollback ",
+    title_pos = "center",
+    zindex = 55,
+  })
+  vim.wo[vwin].wrap = false
+  vim.wo[vwin].number = false
+  vim.wo[vwin].cursorline = true
+
+  M.viewers[vbuf] = {
+    term_buf = term_buf,
+    term_id = label or vim.fn.fnamemodify(path, ":t"),
+    path = path,
+    page_bytes = opts.page_bytes,
+    page_start = start_off,
+    page_end = fsize,
+    file_size = fsize,
+    win = vwin,
+  }
+
+  render_viewer_page(vbuf, vwin, start_off, "bottom")
+
+  local function close_viewer()
+    M.viewers[vbuf] = nil
+    if vim.api.nvim_win_is_valid(vwin) then
+      pcall(vim.api.nvim_win_close, vwin, true)
+    end
+  end
+
+  local function page_older()
+    local vst = M.viewers[vbuf]
+    if not vst or vst.page_start <= 0 then
+      vim.notify("[TermEnhance] Already at the beginning of log.", vim.log.levels.INFO)
+      return
+    end
+    local prev_off = math.max(0, vst.page_start - vst.page_bytes)
+    render_viewer_page(vbuf, vwin, prev_off, "bottom")
+  end
+
+  local function page_newer()
+    local vst = M.viewers[vbuf]
+    if not vst then return end
+    local cur_st = uv.fs_stat(vst.path)
+    local cur_size = (cur_st and cur_st.size) or vst.file_size
+    if vst.page_end >= cur_size then
+      vim.notify("[TermEnhance] Already at the latest output.", vim.log.levels.INFO)
+      return
+    end
+    local next_off = math.min(math.max(0, cur_size - vst.page_bytes), vst.page_end)
+    render_viewer_page(vbuf, vwin, next_off, "top")
+  end
+
+  local map_opts = { buffer = vbuf, silent = true, noremap = true }
+  vim.keymap.set("n", "q", close_viewer, map_opts)
+  vim.keymap.set("n", "<Esc>", close_viewer, map_opts)
+  vim.keymap.set("n", "[", page_older, map_opts)
+  vim.keymap.set("n", "<C-b>", page_older, map_opts)
+  vim.keymap.set("n", "]", page_newer, map_opts)
+  vim.keymap.set("n", "<C-f>", page_newer, map_opts)
+  vim.keymap.set("n", "gg", function()
+    render_viewer_page(vbuf, vwin, 0, "top")
+  end, map_opts)
+  vim.keymap.set("n", "G", function()
+    local vst = M.viewers[vbuf]
+    if not vst then return end
+    local cur_st = uv.fs_stat(vst.path)
+    local cur_size = (cur_st and cur_st.size) or 0
+    render_viewer_page(vbuf, vwin, math.max(0, cur_size - vst.page_bytes), "bottom")
+  end, map_opts)
+
+  -- Seamless auto-paging when scrolling to the top/bottom sentinel line
+  local vgroup = vim.api.nvim_create_augroup("TermEnhanceLazyViewer_" .. vbuf, { clear = true })
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = vgroup,
+    buffer = vbuf,
+    callback = function()
+      local vst = M.viewers[vbuf]
+      if not vst or not vim.api.nvim_win_is_valid(vwin) then
+        return
+      end
+      local cur_line = vim.api.nvim_win_get_cursor(vwin)[1]
+      local line_count = vim.api.nvim_buf_line_count(vbuf)
+      if cur_line == 1 and vst.page_start > 0 then
+        page_older()
+      elseif cur_line == line_count and vst.page_end < vst.file_size then
+        page_newer()
+      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = vgroup,
+    buffer = vbuf,
+    once = true,
+    callback = function()
+      M.viewers[vbuf] = nil
+      pcall(vim.api.nvim_del_augroup_by_name, "TermEnhanceLazyViewer_" .. vbuf)
+    end,
+  })
+  return vwin, vbuf
+end
+
+---List all saved `<buffer_name>.log` files in the terminal log directory
+---@return string[] filenames
+function M.list_logs()
+  local dir = M.get_log_dir()
+  local handle = uv.fs_scandir(dir)
+  if not handle then
+    return {}
+  end
+  local files = {}
+  while true do
+    local name, typ = uv.fs_scandir_next(handle)
+    if not name then break end
+    if (typ == "file" or typ == nil) and name:match("%.log$") then
+      table.insert(files, name)
+    end
+  end
+  table.sort(files, function(a, b) return a > b end)
+  return files
+end
+
+---Open the lazy paged scrollback viewer for a terminal buffer or saved log filename
+---@param buf_or_name? integer|string
+function M.open_viewer(buf_or_name)
+  -- Allow opening a saved `<buffer_name>.log` directly by filename or path
+  if type(buf_or_name) == "string" and buf_or_name ~= "" then
+    if uv.fs_stat(buf_or_name) then
+      return M.open_log_file(buf_or_name)
+    end
+    local candidate = join_path(M.get_log_dir(), buf_or_name:match("%.log$") and buf_or_name or (buf_or_name .. ".log"))
+    if uv.fs_stat(candidate) then
+      return M.open_log_file(candidate)
+    end
+  end
+
   local features = require("terminal_enhancement.core.features")
-  local target_buf = features.resolve_term_buf(buf)
+  local target_buf = features.resolve_term_buf(buf_or_name)
   if not target_buf then
     vim.notify("[TermEnhance] No active terminal buffer found for scrollback.", vim.log.levels.WARN)
     return nil
@@ -461,136 +738,13 @@ function M.open_viewer(buf)
 
   local spool = M.spools[target_buf]
   if not spool or spool.closed then
-    vim.notify("[TermEnhance] No lazy scrollback spool attached to this terminal.", vim.log.levels.INFO)
+    vim.notify("[TermEnhance] No lazy scrollback log attached to this terminal.", vim.log.levels.INFO)
     return nil
   end
 
   -- Flush any buffered bytes first, then open viewer showing the latest page
   flush_spool(spool, function()
-    local opts = get_opts()
-    local st = uv.fs_stat(spool.path)
-    local fsize = (st and st.size) or 0
-    local start_off = math.max(0, fsize - opts.page_bytes)
-
-    local vbuf = vim.api.nvim_create_buf(false, true)
-    vim.bo[vbuf].buftype = "nofile"
-    vim.bo[vbuf].bufhidden = "wipe"
-    vim.bo[vbuf].swapfile = false
-    vim.bo[vbuf].filetype = "terminal_scrollback"
-
-    local cols = vim.o.columns
-    local rows = vim.o.lines - vim.o.cmdheight
-    local width = math.floor(cols * 0.90)
-    local height = math.floor(rows * 0.85)
-    local row = math.max(1, math.floor((rows - height) / 2))
-    local col = math.max(1, math.floor((cols - width) / 2))
-
-    local vwin = vim.api.nvim_open_win(vbuf, true, {
-      relative = "editor",
-      width = width,
-      height = height,
-      row = row,
-      col = col,
-      style = "minimal",
-      border = "rounded",
-      title = " Lazy Scrollback ",
-      title_pos = "center",
-      zindex = 55,
-    })
-    vim.wo[vwin].wrap = false
-    vim.wo[vwin].number = false
-    vim.wo[vwin].cursorline = true
-
-    M.viewers[vbuf] = {
-      term_buf = target_buf,
-      term_id = spool.term_id,
-      path = spool.path,
-      page_bytes = opts.page_bytes,
-      page_start = start_off,
-      page_end = fsize,
-      file_size = fsize,
-      win = vwin,
-    }
-
-    render_viewer_page(vbuf, vwin, start_off, "bottom")
-
-    local function close_viewer()
-      M.viewers[vbuf] = nil
-      if vim.api.nvim_win_is_valid(vwin) then
-        pcall(vim.api.nvim_win_close, vwin, true)
-      end
-    end
-
-    local function page_older()
-      local vst = M.viewers[vbuf]
-      if not vst or vst.page_start <= 0 then
-        vim.notify("[TermEnhance] Already at the beginning of scrollback.", vim.log.levels.INFO)
-        return
-      end
-      local prev_off = math.max(0, vst.page_start - vst.page_bytes)
-      render_viewer_page(vbuf, vwin, prev_off, "bottom")
-    end
-
-    local function page_newer()
-      local vst = M.viewers[vbuf]
-      if not vst then return end
-      local cur_st = uv.fs_stat(vst.path)
-      local cur_size = (cur_st and cur_st.size) or vst.file_size
-      if vst.page_end >= cur_size then
-        vim.notify("[TermEnhance] Already at the latest output.", vim.log.levels.INFO)
-        return
-      end
-      local next_off = math.min(math.max(0, cur_size - vst.page_bytes), vst.page_end)
-      render_viewer_page(vbuf, vwin, next_off, "top")
-    end
-
-    local map_opts = { buffer = vbuf, silent = true, noremap = true }
-    vim.keymap.set("n", "q", close_viewer, map_opts)
-    vim.keymap.set("n", "<Esc>", close_viewer, map_opts)
-    vim.keymap.set("n", "[", page_older, map_opts)
-    vim.keymap.set("n", "<C-b>", page_older, map_opts)
-    vim.keymap.set("n", "]", page_newer, map_opts)
-    vim.keymap.set("n", "<C-f>", page_newer, map_opts)
-    vim.keymap.set("n", "gg", function()
-      render_viewer_page(vbuf, vwin, 0, "top")
-    end, map_opts)
-    vim.keymap.set("n", "G", function()
-      local vst = M.viewers[vbuf]
-      if not vst then return end
-      local cur_st = uv.fs_stat(vst.path)
-      local cur_size = (cur_st and cur_st.size) or 0
-      render_viewer_page(vbuf, vwin, math.max(0, cur_size - vst.page_bytes), "bottom")
-    end, map_opts)
-
-    -- Seamless auto-paging when scrolling to the top/bottom sentinel line
-    local vgroup = vim.api.nvim_create_augroup("TermEnhanceLazyViewer_" .. vbuf, { clear = true })
-    vim.api.nvim_create_autocmd("CursorMoved", {
-      group = vgroup,
-      buffer = vbuf,
-      callback = function()
-        local vst = M.viewers[vbuf]
-        if not vst or not vim.api.nvim_win_is_valid(vwin) then
-          return
-        end
-        local cur_line = vim.api.nvim_win_get_cursor(vwin)[1]
-        local line_count = vim.api.nvim_buf_line_count(vbuf)
-        if cur_line == 1 and vst.page_start > 0 then
-          page_older()
-        elseif cur_line == line_count and vst.page_end < vst.file_size then
-          page_newer()
-        end
-      end,
-    })
-
-    vim.api.nvim_create_autocmd("BufWipeout", {
-      group = vgroup,
-      buffer = vbuf,
-      once = true,
-      callback = function()
-        M.viewers[vbuf] = nil
-        pcall(vim.api.nvim_del_augroup_by_name, "TermEnhanceLazyViewer_" .. vbuf)
-      end,
-    })
+    M.open_log_file(spool.path, spool.term_id, target_buf)
   end)
 end
 

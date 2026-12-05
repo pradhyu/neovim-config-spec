@@ -783,6 +783,40 @@ vim.api.nvim_create_user_command("TermScrollback", function(opts)
   term_enh.scrollback(arg)
 end, {
   nargs = "?",
-  complete = get_term_ids,
-  desc = "Open lazy paged scrollback viewer (loads older lines on demand from disk)",
+  complete = function()
+    local items = get_term_ids()
+    for _, f in ipairs(require("terminal_enhancement.core.lazy_scrollback").list_logs()) do
+      table.insert(items, f)
+    end
+    return items
+  end,
+  desc = "Open lazy paged scrollback viewer for current terminal or saved <buffer_name>.log",
+})
+
+vim.api.nvim_create_user_command("TermLog", function(opts)
+  local ls = require("terminal_enhancement.core.lazy_scrollback")
+  if opts.args ~= "" then
+    return ls.open_viewer(opts.args)
+  end
+  local path = ls.get_log_path()
+  if path then
+    vim.notify("[TermEnhance] Log file: " .. path, vim.log.levels.INFO)
+    return ls.open_viewer()
+  end
+  local logs = ls.list_logs()
+  if #logs == 0 then
+    vim.notify("[TermEnhance] No saved terminal logs in " .. ls.get_log_dir(), vim.log.levels.INFO)
+    return
+  end
+  vim.ui.select(logs, { prompt = "Open Terminal Log (Lazy Paged):" }, function(choice)
+    if choice then
+      ls.open_viewer(choice)
+    end
+  end)
+end, {
+  nargs = "?",
+  complete = function()
+    return require("terminal_enhancement.core.lazy_scrollback").list_logs()
+  end,
+  desc = "View current or saved terminal <buffer_name>.log lazily on demand",
 })

@@ -37,10 +37,13 @@ M.defaults = {
     enabled = true,                 -- Keep live terminal buffer lean and spool full history to disk lazily (Linux/macOS/Windows)
     live_lines = 500,               -- Max lines kept in active :terminal buffer (dramatically lowers flood/redraw CPU)
     page_bytes = 64 * 1024,         -- Chunk size (~64 KB) loaded on demand when scrolling older history
-    max_bytes = 50 * 1024 * 1024,   -- Hard cap per terminal spool file (50 MB)
+    max_bytes = 50 * 1024 * 1024,   -- Hard cap per terminal log file (50 MB)
     flush_interval_ms = 150,        -- Async disk flush debounce
     flush_threshold_bytes = 64 * 1024,
     auto_open_on_top = true,        -- Auto-open paged scrollback when scrolling past line 1 in Normal mode
+    keep_logs = true,               -- Keep <buffer_name>.log files on disk after terminal closes so you can view them later
+    strip_ansi_on_write = true,     -- Write clean plain text (no ANSI escape noise) to <buffer_name>.log
+    log_dir = nil,                  -- Custom log directory (nil = stdpath("state")/terminal-enhancement/logs)
   },
   smart_navigation = true,
   smart_link_resolver = true,

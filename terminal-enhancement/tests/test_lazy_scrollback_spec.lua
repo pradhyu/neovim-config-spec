@@ -1,0 +1,129 @@
+-- Tests for terminal-enhancement cross-platform lazy scrollback & persistent <buffer_name>.log
+local te = require("terminal_enhancement")
+local ls = require("terminal_enhancement.core.lazy_scrollback")
+
+local function assert_true(cond, msg)
+  if not cond then
+    error("ASSERTION FAILED: " .. (msg or "expected true"))
+  end
+end
+
+local function assert_eq(a, b, msg)
+  if a ~= b then
+    error(string.format("ASSERTION FAILED: %s (expected %s, got %s)", msg or "", vim.inspect(b), vim.inspect(a)))
+  end
+end
+
+local tmp_dir = vim.fn.tempname() .. "_te_lazy_sb_tests"
+
+te.setup({
+  lazy_scrollback = {
+    enabled = true,
+    live_lines = 500,
+    page_bytes = 4096,
+    max_bytes = 128 * 1024,
+    flush_interval_ms = 20,
+    flush_threshold_bytes = 4096,
+    keep_logs = true,
+    strip_ansi_on_write = true,
+    log_dir = tmp_dir,
+  },
+})
+
+print(">>> [Test 1] Windows-safe filename sanitization...")
+local safe = ls._sanitize_filename('C:\\Users\\pk:term<>|?*"name')
+assert_true(not safe:match('[<>:"/\\|%?%*]'), "Forbidden Windows chars remained: " .. safe)
+print("✓ Windows filename sanitization passed: " .. safe)
+
+print(">>> [Test 2] ANSI & Windows CRLF stripping (including plain-text fast path)...")
+assert_eq(ls._clean_chunk("plain text\nline 2\n"), "plain text\nline 2\n", "Plain text fast path")
+assert_eq(
+  ls._clean_chunk("\27[31mERR\27[0m one\r\n\27]0;title\7two\r\n"),
+  "ERR one\ntwo\n",
+  "ANSI + CRLF stripping"
+)
+print("✓ ANSI & CRLF stripping passed")
+
+print(">>> [Test 3] Persistent <buffer_name>.log spool & lazy single-page reads...")
+local buf = vim.api.nvim_create_buf(true, false)
+vim.api.nvim_buf_set_name(buf, "term://api_server")
+local spool = ls.attach(buf, "api_server")
+assert_true(spool ~= nil, "Spool should attach")
+local expected_fname = os.date("%Y-%m-%d") .. "_api_server.log"
+assert_eq(vim.fn.fnamemodify(spool.path, ":t"), expected_fname, "Log filename should be <YYYY-MM-DD>_<buffer_name>.log")
+
+for i = 1, 500 do
+  ls.on_stdout(buf, { string.format("\27[36mLOG_%04d\27[0m: %s\r", i, string.rep("x", 40)), "" })
+end
+
+local log_path = spool.path
+ls.detach(buf)
+vim.wait(1000, function() return not spool.flushing and spool.fd == nil end, 10)
+local st = vim.uv.fs_stat(log_path)
+assert_true(st and st.size > 20000, "Log file should persist after detach with full flushed bytes")
+
+-- Read ONLY the last 4 KB page
+local last_lines, a_start, a_end, fsize = ls.read_page(log_path, math.max(0, st.size - 4096), 4096)
+assert_true(a_start > 0 and a_end == fsize, "Expected partial tail page")
+assert_true(#last_lines < 120, "Should only load 1 page of lines, got " .. #last_lines)
+assert_true(table.concat(last_lines, "\n"):find("LOG_0500", 1, true) ~= nil, "Missing tail line LOG_0500")
+assert_true(table.concat(last_lines, "\n"):find("LOG_0001", 1, true) == nil, "Should not load LOG_0001 in tail page")
+
+-- Read ONLY the first 4 KB page
+local first_lines, s0, e0, _ = ls.read_page(log_path, 0, 4096)
+assert_true(s0 == 0 and e0 <= 4096, "Expected first page 0..4096")
+assert_true(table.concat(first_lines, "\n"):find("LOG_0001", 1, true) ~= nil, "Missing head line LOG_0001")
+print(string.format("✓ Persistent api_server.log (%d bytes) & lazy paging passed", fsize))
+
+print(">>> [Test 4] list_logs() & open_viewer() on persisted log...")
+local logs = ls.list_logs()
+assert_true(vim.tbl_contains(logs, expected_fname), "list_logs should include " .. expected_fname)
+local vwin, vbuf = ls.open_viewer(expected_fname)
+assert_true(vwin and vbuf and vim.api.nvim_buf_is_valid(vbuf), "Viewer should open")
+local vcount = vim.api.nvim_buf_line_count(vbuf)
+assert_true(vcount > 10 and vcount < 120, "Viewer should load only one page, got " .. vcount)
+pcall(vim.api.nvim_win_close, vwin, true)
+print("✓ Viewer opened persisted log lazily (" .. vcount .. " lines loaded)")
+
+print(">>> [Test 5] max_bytes cap enforcement & perf benchmark (2 MB plain text)...")
+local buf2 = vim.api.nvim_create_buf(true, false)
+vim.api.nvim_buf_set_name(buf2, "term://flood_test")
+local sp2 = ls.attach(buf2, "flood_test")
+local big_chunk = string.rep("/usr/share/locale/en/LC_MESSAGES/example.mo\n", 1500) -- ~66 KB
+local t0 = vim.uv.hrtime()
+for _ = 1, 32 do
+  local _ = ls._clean_chunk(big_chunk)
+end
+local clean_ms = (vim.uv.hrtime() - t0) / 1e6
+assert_true(clean_ms < 50, string.format("2 MB plain-text fast path too slow: %.2fms", clean_ms))
+
+for _ = 1, 10 do
+  ls.on_stdout(buf2, { big_chunk })
+end
+ls.detach(buf2)
+vim.wait(1000, function() return not sp2.flushing and sp2.fd == nil end, 10)
+local st2 = vim.uv.fs_stat(sp2.path)
+assert_true(st2 and st2.size > 0 and st2.size <= 128 * 1024, "Spool size out of bounds (expected 1..131072): " .. tostring(st2 and st2.size))
+print(string.format("✓ max_bytes cap (%d bytes) & 2 MB clean fast-path (%.2f ms) passed", st2.size, clean_ms))
+
+print(">>> [Test 6] End-to-end :terminal flood stays capped at live_lines=500...")
+te.toggle("float", "e2e_term")
+local inst = require("terminal_enhancement.core.terminal").instances["e2e_term"]
+assert_true(inst and inst.job_id and inst.job_id > 0, "E2E terminal failed to start")
+assert_true(ls.spools[inst.buf] ~= nil, "E2E spool did not attach")
+vim.api.nvim_chan_send(inst.job_id, "find /usr 2>/dev/null | head -n 2000\n")
+vim.wait(2500, function()
+  local sp = ls.spools[inst.buf]
+  local st3 = sp and vim.uv.fs_stat(sp.path)
+  return st3 and st3.size > 30000
+end, 50)
+local live_lines = vim.api.nvim_buf_line_count(inst.buf)
+assert_eq(vim.bo[inst.buf].scrollback, 500, "Terminal scrollback should be 500")
+assert_true(live_lines <= 600, "Live terminal buffer exceeded bound: " .. live_lines)
+print(string.format("✓ E2E terminal stayed lean (%d live lines) while spooling to disk", live_lines))
+
+vim.fn.delete(tmp_dir, "rf")
+
+print("\n====================================================")
+print("🎉 ALL TERMINAL-ENHANCEMENT LAZY SCROLLBACK TESTS PASSED! 🎉")
+print("====================================================")
