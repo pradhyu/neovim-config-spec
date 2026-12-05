@@ -17,6 +17,7 @@ local M = {}
 ---@field tools table<string, { cmd: string, direction?: string, desc?: string }>
 
 M.defaults = {
+  enabled = true, -- Default enabled state for terminal buffers (can be toggled per terminal via :TermEnable/:TermDisable/<leader>tE)
   direction = "float",
   float_opts = {
     width = 0.85,
@@ -31,6 +32,7 @@ M.defaults = {
   },
   auto_insert = true,
   clean_buffer = true,
+  scrollback = 5000, -- Bounded scrollback reduces redraw/memory lag on heavy log streams (nil = Neovim default)
   smart_navigation = true,
   smart_link_resolver = true,
   bracketed_paste = true,
@@ -81,6 +83,7 @@ M.defaults = {
     flash = true,           -- flash-highlight sent source lines
   },
   -- Per-terminal overrides keyed by terminal ID, e.g.
+  --   per_terminal = { htop = { enabled = false } }            -- completely disable plugin on this terminal
   --   per_terminal = { logs = { lite = true } }                -- send-only terminal
   --   per_terminal = { server = { status_bar = false, track_duration = false } }
   per_terminal = {},

@@ -246,7 +246,89 @@ function M.toggle_word(custom_text, use_scope, buffer_scope)
     target_buf = cur_buf,
   })
 
+  if vim.bo[cur_buf].buftype == "terminal" and not M.is_buffer_enabled(cur_buf) then
+    vim.notify(
+      "[SmartHighlight] Terminal highlighting is OFF for this terminal. Run :SmartHighlightTerminal on (or <leader>hT) to show highlights here.",
+      vim.log.levels.INFO
+    )
+  end
+
   return id, "added"
+end
+
+---Check if highlighting is enabled for a given buffer.
+---Terminal buffers are disabled by default (config.terminal_highlighting = false)
+---unless explicitly turned on for that buffer via vim.b[buf].smart_highlight_terminal.
+---@param buf? integer
+---@return boolean
+function M.is_buffer_enabled(buf)
+  buf = buf or vim.api.nvim_get_current_buf()
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return false
+  end
+  local bt = vim.bo[buf].buftype
+  if bt == "prompt" then
+    return false
+  end
+  if bt == "terminal" then
+    if vim.b[buf].smart_highlight_terminal ~= nil then
+      return vim.b[buf].smart_highlight_terminal == true
+    end
+    return config.options.terminal_highlighting == true
+  end
+  return true
+end
+
+---Enable, disable, or toggle smart-highlighter for a specific terminal buffer.
+---@param buf? integer defaults to current buffer
+---@param enabled? boolean true=on, false=off, nil=toggle
+---@return boolean|nil new_state
+function M.set_terminal_highlighting(buf, enabled)
+  buf = buf or vim.api.nvim_get_current_buf()
+  if not buf or not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].buftype ~= "terminal" then
+    vim.notify("[SmartHighlight] Current buffer is not a terminal buffer", vim.log.levels.WARN)
+    return nil
+  end
+
+  local next_val = (enabled == nil) and (not M.is_buffer_enabled(buf)) or (enabled == true)
+  vim.b[buf].smart_highlight_terminal = next_val
+
+  if next_val then
+    M.render_buffer(buf)
+    local bookmarks = package.loaded["smart_highlighter.core.bookmarks"]
+    if bookmarks and bookmarks.render_buffer then
+      bookmarks.render_buffer(buf)
+    end
+  else
+    pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
+  end
+
+  vim.notify(
+    string.format("[SmartHighlight] Terminal #%d highlighting: %s", buf, next_val and "ON" or "OFF"),
+    vim.log.levels.INFO
+  )
+  return next_val
+end
+
+---Toggle highlighting ON/OFF for the current (or specified) terminal buffer
+---@param buf? integer
+---@return boolean|nil
+function M.toggle_terminal(buf)
+  return M.set_terminal_highlighting(buf, nil)
+end
+
+---Turn highlighting ON for the current (or specified) terminal buffer
+---@param buf? integer
+---@return boolean|nil
+function M.enable_terminal(buf)
+  return M.set_terminal_highlighting(buf, true)
+end
+
+---Turn highlighting OFF for the current (or specified) terminal buffer
+---@param buf? integer
+---@return boolean|nil
+function M.disable_terminal(buf)
+  return M.set_terminal_highlighting(buf, false)
 end
 
 ---Render highlights in a single buffer
@@ -258,6 +340,10 @@ function M.render_buffer(buf)
 
   -- Clear existing highlights in this namespace
   pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
+
+  if not M.is_buffer_enabled(buf) then
+    return
+  end
 
   local line_count = vim.api.nvim_buf_line_count(buf)
   if line_count == 0 then

@@ -189,10 +189,34 @@ function M.get_default_target()
   return M.default_target or "default"
 end
 
+---Check if a terminal buffer belongs to a dedicated pinned/harness window (e.g. SuperHarness/agy)
+---@param buf integer
+---@return boolean
+local function is_pinned_external_term(buf)
+  if vim.b[buf].super_harness_session or vim.b[buf].super_harness_id then
+    return true
+  end
+  local win = vim.fn.bufwinid(buf)
+  if win ~= -1 and vim.api.nvim_win_is_valid(win) and vim.wo[win].winfixbuf then
+    return true
+  end
+  local name = vim.api.nvim_buf_get_name(buf)
+  if name:match("/agy$") or name:match(":agy$") then
+    return true
+  end
+  return false
+end
+
 ---Mark the terminal associated with `buf` as the active default send target (O(n), no I/O)
 ---@param buf integer
 function M.set_default_from_buf(buf)
   if not buf or not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].buftype ~= "terminal" then
+    return
+  end
+  if not require("terminal_enhancement.core.features").is_enabled(buf) then
+    return
+  end
+  if is_pinned_external_term(buf) then
     return
   end
   for id, inst in pairs(M.instances) do
@@ -322,6 +346,7 @@ function M.get_or_create(id, cmd, direction, title)
 
   -- Create listed buffer (visible in :ls, bufferline tabs, telescope buffers)
   local buf = vim.api.nvim_create_buf(true, false)
+  vim.b[buf].term_enhance_id = term_id
   vim.api.nvim_set_option_value("buflisted", true, { buf = buf })
   vim.api.nvim_set_option_value("swapfile", false, { buf = buf })
   vim.api.nvim_set_option_value("bufhidden", "hide", { buf = buf })
@@ -447,7 +472,10 @@ function M.hide(id_or_buf)
         if cfg.relative ~= "" or #tab_wins > 1 then
           pcall(vim.api.nvim_win_close, cur_win, true)
         else
-          vim.cmd("bprevious")
+          if vim.wo[cur_win].winfixbuf then
+            pcall(vim.api.nvim_set_option_value, "winfixbuf", false, { win = cur_win })
+          end
+          pcall(vim.cmd, "bprevious")
         end
         return
       end
@@ -615,6 +643,13 @@ function M.open_as_buffer(id)
   local term_id = id or M.default_target or "default"
   local inst = M.get_or_create(term_id)
 
+  local cur_win = vim.api.nvim_get_current_win()
+  if vim.wo[cur_win].winfixbuf then
+    vim.cmd("botright split")
+    cur_win = vim.api.nvim_get_current_win()
+    pcall(vim.api.nvim_set_option_value, "winfixbuf", false, { win = cur_win })
+  end
+
   vim.api.nvim_set_current_buf(inst.buf)
   window_ui.apply_terminal_styling(inst.buf, vim.api.nvim_get_current_win())
 
@@ -703,7 +738,8 @@ function M.send(id, text)
     end
 
     -- Asynchronously monitor execution completion to compute exact command duration
-    if features.enabled(inst.buf, "track_duration") then
+    -- Skip on Windows where /proc is unavailable (avoids pointless timer polls / subprocess stalls)
+    if features.enabled(inst.buf, "track_duration") and vim.fn.has("win32") == 0 and vim.fn.has("win64") == 0 then
     local max_polls = 240 -- up to ~60s at the backed-off interval
     local poll_count = 0
     local root_pid = process.get_terminal_pid(inst)
@@ -938,6 +974,7 @@ function M.rename(old_id, new_name)
   local new_title = string.format(" Terminal: %s ", clean_name)
   inst.title = new_title
   inst.id = clean_name
+  vim.b[inst.buf].term_enhance_id = clean_name
 
   -- Update M.instances table
   M.instances[old_id] = nil

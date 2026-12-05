@@ -50,6 +50,23 @@ end, {
   desc = "Switch or toggle default highlight scope: :SmartHighlightBufferScope [all|current|toggle]",
 })
 
+vim.api.nvim_create_user_command("SmartHighlightTerminal", function(opts)
+  local arg = opts.args ~= "" and opts.args:lower() or "toggle"
+  if arg == "on" or arg == "enable" then
+    sh.enable_terminal()
+  elseif arg == "off" or arg == "disable" then
+    sh.disable_terminal()
+  else
+    sh.toggle_terminal()
+  end
+end, {
+  nargs = "?",
+  complete = function()
+    return { "on", "off", "toggle" }
+  end,
+  desc = "Toggle or set smart highlighting for current terminal buffer: :SmartHighlightTerminal [on|off|toggle]",
+})
+
 vim.api.nvim_create_user_command("SmartHighlightRegex", function(opts)
   if opts.args == "" then
     sh.add_regex_interactive()
@@ -332,6 +349,7 @@ if config.options.default_keymaps then
   bind({ "n", "v" }, km.toggle or "<leader>hh", function() sh.toggle() end, "SmartHighlight: Toggle (Default Scope)")
   bind({ "n", "v" }, km.toggle_buffer or "<leader>hb", function() sh.toggle_current_buffer() end, "SmartHighlight: Toggle Current Buffer Only")
   bind("n", km.toggle_scope_mode or "<leader>hB", function() sh.toggle_buffer_scope() end, "SmartHighlight: Toggle Buffer Scope Mode (All/Current)")
+  bind("n", km.toggle_terminal or "<leader>hT", function() sh.toggle_terminal() end, "SmartHighlight: Toggle Terminal Highlighting (Current Terminal)")
   bind("n", km.add_regex or "<leader>hH", function() sh.add_regex_interactive() end, "SmartHighlight: Add Regex Pattern")
   bind("n", km.clear_all or "<leader>hc", function() sh.clear_all() end, "SmartHighlight: Clear All")
   bind("n", km.open_hud or "<leader>hm", function() sh.open_hud() end, "SmartHighlight: Open HUD Manager")

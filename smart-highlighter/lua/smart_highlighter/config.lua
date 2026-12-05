@@ -29,6 +29,7 @@ local M = {}
 ---@field case_sensitive boolean
 ---@field treesitter_scope boolean
 ---@field buffer_scope "all"|"current" Default scope: "all" for all open buffers, "current" for active buffer only
+---@field terminal_highlighting boolean Enable highlighting in terminal buffers by default (default false; toggle per terminal via :SmartHighlightTerminal or <leader>hT)
 ---@field current_buffer_search "bottom_pane"|"picker" How to display current buffer search: "bottom_pane" (bottom window) or "picker" (telescope)
 ---@field persistence SmartPersistenceConfig|boolean
 ---@field default_keymaps boolean
@@ -46,6 +47,7 @@ M.defaults = {
   case_sensitive = false,
   treesitter_scope = false,
   buffer_scope = "all", -- "all" (highlight all open buffers) or "current" (highlight only active buffer)
+  terminal_highlighting = false, -- Disabled in terminals by default for performance; toggle per terminal with :SmartHighlightTerminal or <leader>hT
   current_buffer_search = "bottom_pane", -- "bottom_pane" (bottom window) or "picker" (telescope)
   persistence = {
     enabled = true,
@@ -65,6 +67,7 @@ M.defaults = {
     toggle = "<leader>hh",
     toggle_buffer = "<leader>hb",
     toggle_scope_mode = "<leader>hB",
+    toggle_terminal = "<leader>hT",
     add_regex = "<leader>hH",
     clear_all = "<leader>hc",
     open_hud = "<leader>hm",

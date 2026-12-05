@@ -12,15 +12,26 @@ function M.attach_to_buffer(buf, win)
     return
   end
 
+  local features = require("terminal_enhancement.core.features")
+  if not features.is_enabled(buf) then
+    return
+  end
+
   local is_float = win and vim.api.nvim_win_is_valid(win) and (vim.api.nvim_win_get_config(win).relative ~= "")
   local b_opts = { buffer = buf, silent = true, noremap = true }
+  local attached = vim.b[buf].term_enhance_attached_keymaps or {}
+
+  local function set_buf_map(mode, lhs, rhs)
+    vim.keymap.set(mode, lhs, rhs, b_opts)
+    attached[mode .. "\0" .. lhs] = { mode, lhs }
+  end
 
   -- Press <CR> in normal mode on an error line / file path to jump directly to it
-  vim.keymap.set("n", "<CR>", function()
+  set_buf_map("n", "<CR>", function()
     if not link_resolver.open() then
       vim.cmd("normal! <CR>")
     end
-  end, b_opts)
+  end)
 
   -- Quick-close handler for all terminal window types (float, horizontal split, vertical split)
   local function close_terminal_win()
@@ -31,52 +42,84 @@ function M.attach_to_buffer(buf, win)
       if cfg.relative ~= "" or #tab_wins > 1 then
         pcall(vim.api.nvim_win_close, target_win, true)
       else
-        vim.cmd("bprevious")
+        if vim.wo[target_win].winfixbuf then
+          pcall(vim.api.nvim_set_option_value, "winfixbuf", false, { win = target_win })
+        end
+        pcall(vim.cmd, "bprevious")
       end
     end
   end
 
   -- Normal mode: 'q' or '<Esc><Esc><Esc>' hides/closes the terminal window (split or float)
-  vim.keymap.set("n", "q", close_terminal_win, b_opts)
-  vim.keymap.set("n", "<Esc><Esc><Esc>", close_terminal_win, b_opts)
+  set_buf_map("n", "q", close_terminal_win)
+  set_buf_map("n", "<Esc><Esc><Esc>", close_terminal_win)
 
   -- Terminal mode: <Esc><Esc> exits to normal mode (<C-\><C-n>)
-  vim.keymap.set("t", "<Esc><Esc>", "<C-\\><C-n>", b_opts)
+  set_buf_map("t", "<Esc><Esc>", "<C-\\><C-n>")
 
   -- Terminal mode: <Esc><Esc><Esc> (Triple Esc) or <C-q> hides/closes the terminal window directly
-  vim.keymap.set("t", "<Esc><Esc><Esc>", close_terminal_win, b_opts)
-  vim.keymap.set("t", "<C-q>", close_terminal_win, b_opts)
+  set_buf_map("t", "<Esc><Esc><Esc>", close_terminal_win)
+  set_buf_map("t", "<C-q>", close_terminal_win)
 
   -- Floating window extra handler: '<Esc>' also closes in normal mode
   if is_float then
-    vim.keymap.set("n", "<Esc>", close_terminal_win, b_opts)
+    set_buf_map("n", "<Esc>", close_terminal_win)
   end
 
   -- Maximize / Zoom toggle handler (<M-z>, <M-m>, <C-w>m, <C-w>z)
   local function toggle_zoom()
     require("terminal_enhancement.ui.window").toggle_zoom()
   end
-  vim.keymap.set("n", "<M-z>", toggle_zoom, b_opts)
-  vim.keymap.set("n", "<M-m>", toggle_zoom, b_opts)
-  vim.keymap.set("n", "<C-w>m", toggle_zoom, b_opts)
-  vim.keymap.set("n", "<C-w>z", toggle_zoom, b_opts)
-  vim.keymap.set("t", "<M-z>", toggle_zoom, b_opts)
-  vim.keymap.set("t", "<M-m>", toggle_zoom, b_opts)
+  set_buf_map("n", "<M-z>", toggle_zoom)
+  set_buf_map("n", "<M-m>", toggle_zoom)
+  set_buf_map("n", "<C-w>m", toggle_zoom)
+  set_buf_map("n", "<C-w>z", toggle_zoom)
+  set_buf_map("t", "<M-z>", toggle_zoom)
+  set_buf_map("t", "<M-m>", toggle_zoom)
+
+  vim.b[buf].term_enhance_attached_keymaps = attached
+end
+
+---Detach buffer-local keymaps previously attached by terminal-enhancement
+---@param buf integer
+function M.detach_from_buffer(buf)
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+
+  local attached = vim.b[buf].term_enhance_attached_keymaps
+  if type(attached) == "table" then
+    for _, entry in pairs(attached) do
+      pcall(vim.keymap.del, entry[1], entry[2], { buffer = buf })
+    end
+  end
+  vim.b[buf].term_enhance_attached_keymaps = nil
 end
 
 ---Setup global terminal navigation and smart link keybindings
 function M.setup()
   local opts = config.options
 
-  if opts.smart_navigation then
-    -- Exit terminal mode directly with <Esc><Esc>
-    vim.keymap.set("t", "<Esc><Esc>", "<C-\\><C-n>", { desc = "Exit terminal mode" })
+  local features = require("terminal_enhancement.core.features")
 
-    -- Window navigation directly from terminal mode
-    vim.keymap.set("t", "<C-h>", "<C-\\><C-n><C-w>h", { desc = "Navigate window left" })
-    vim.keymap.set("t", "<C-j>", "<C-\\><C-n><C-w>j", { desc = "Navigate window down" })
-    vim.keymap.set("t", "<C-k>", "<C-\\><C-n><C-w>k", { desc = "Navigate window up" })
-    vim.keymap.set("t", "<C-l>", "<C-\\><C-n><C-w>l", { desc = "Navigate window right" })
+  if opts.smart_navigation then
+    local function term_nav(passthrough, action)
+      return function()
+        if not features.is_enabled(vim.api.nvim_get_current_buf()) then
+          return passthrough
+        end
+        return action
+      end
+    end
+
+    -- Exit terminal mode directly with <Esc><Esc> (passes through when disabled on current terminal)
+    vim.keymap.set("t", "<Esc><Esc>", term_nav("<Esc><Esc>", "<C-\\><C-n>"), { expr = true, desc = "Exit terminal mode" })
+
+    -- Window navigation directly from terminal mode (passes through when disabled on current terminal)
+    vim.keymap.set("t", "<C-h>", term_nav("<C-h>", "<C-\\><C-n><C-w>h"), { expr = true, desc = "Navigate window left" })
+    vim.keymap.set("t", "<C-j>", term_nav("<C-j>", "<C-\\><C-n><C-w>j"), { expr = true, desc = "Navigate window down" })
+    vim.keymap.set("t", "<C-k>", term_nav("<C-k>", "<C-\\><C-n><C-w>k"), { expr = true, desc = "Navigate window up" })
+    vim.keymap.set("t", "<C-l>", term_nav("<C-l>", "<C-\\><C-n><C-w>l"), { expr = true, desc = "Navigate window right" })
   end
 
   if opts.smart_link_resolver then
@@ -84,6 +127,9 @@ function M.setup()
     local function is_special_ui_buf()
       local bt = vim.bo.buftype
       local ft = vim.bo.filetype
+      if bt == "terminal" and not features.is_enabled(vim.api.nvim_get_current_buf()) then
+        return true
+      end
       return bt == "nofile" or ft == "ministarter" or ft == "snacks_dashboard" or ft == "dashboard" or ft == "alpha"
     end
 
@@ -133,16 +179,24 @@ function M.setup()
   end, { desc = "Terminal Switcher" })
 
   vim.keymap.set("t", "<A-t>", function()
-    require("terminal_enhancement.core.terminal").filter_interactive()
-  end, { desc = "Terminal Switcher (Direct from Terminal)" })
+    if not features.is_enabled(vim.api.nvim_get_current_buf()) then
+      return "<A-t>"
+    end
+    vim.schedule(function()
+      require("terminal_enhancement.core.terminal").filter_interactive()
+    end)
+    return ""
+  end, { expr = true, desc = "Terminal Switcher (Direct from Terminal)" })
 
   vim.keymap.set("t", "<C-\\><C-l>", function()
-    require("terminal_enhancement.core.terminal").filter_interactive()
-  end, { desc = "Terminal Switcher (Direct from Terminal)" })
-
-  vim.keymap.set("t", "<C-\\><C-l>", function()
-    require("terminal_enhancement.core.terminal").filter_interactive()
-  end, { desc = "Terminal Switcher (Direct from Terminal)" })
+    if not features.is_enabled(vim.api.nvim_get_current_buf()) then
+      return "<C-\\><C-l>"
+    end
+    vim.schedule(function()
+      require("terminal_enhancement.core.terminal").filter_interactive()
+    end)
+    return ""
+  end, { expr = true, desc = "Terminal Switcher (Direct from Terminal)" })
 
   -- Rename active or chosen terminal
   vim.keymap.set("n", "<leader>tr", function()
@@ -205,7 +259,11 @@ function M.setup()
     require("terminal_enhancement.core.runner").send_joined(nil, nil, "join_and")
   end, { desc = "Send lines chained with &&" })
 
-  -- Performance switches for the current terminal
+  -- Performance & per-terminal enable/disable switches for the current terminal
+  vim.keymap.set("n", "<leader>tE", function()
+    require("terminal_enhancement.core.features").toggle_enabled()
+  end, { desc = "Toggle Terminal Enhancement ON/OFF (per terminal)" })
+
   vim.keymap.set("n", "<leader>tL", function()
     require("terminal_enhancement.core.features").toggle_lite()
   end, { desc = "Terminal Lite mode toggle (send only)" })

@@ -472,8 +472,10 @@ vim.api.nvim_create_user_command("TermInfo", function(opts)
     return
   end
 
+  local is_enh = require("terminal_enhancement.core.features").is_enabled(info.buf)
   local lines = {
     string.format("Terminal Diagnostics for '%s' (Buf #%d):", info.id, info.buf),
+    string.format(" • Plugin Enhanced: %s", is_enh and "ON" or "OFF"),
     string.format(" • Shell Type: %s", info.shell_type:upper()),
     string.format(" • Root Shell PID: %s", info.root_pid and tostring(info.root_pid) or "none"),
   }
@@ -721,6 +723,34 @@ end, {
 
 
 
+
+-- Per-terminal plugin enable / disable switches
+vim.api.nvim_create_user_command("TermEnable", function(opts)
+  local arg = opts.args ~= "" and opts.args or nil
+  term_enh.enable(arg)
+end, {
+  nargs = "?",
+  complete = get_term_ids,
+  desc = "Turn terminal-enhancement ON for current or specified terminal: :TermEnable [term_id]",
+})
+
+vim.api.nvim_create_user_command("TermDisable", function(opts)
+  local arg = opts.args ~= "" and opts.args or nil
+  term_enh.disable(arg)
+end, {
+  nargs = "?",
+  complete = get_term_ids,
+  desc = "Turn terminal-enhancement OFF for current or specified terminal: :TermDisable [term_id]",
+})
+
+vim.api.nvim_create_user_command("TermToggleEnable", function(opts)
+  local arg = opts.args ~= "" and opts.args or nil
+  term_enh.toggle_enabled(arg)
+end, {
+  nargs = "?",
+  complete = get_term_ids,
+  desc = "Toggle terminal-enhancement ON/OFF for current or specified terminal: :TermToggleEnable [term_id]",
+})
 
 -- Performance feature switches (per terminal)
 vim.api.nvim_create_user_command("TermLite", function()

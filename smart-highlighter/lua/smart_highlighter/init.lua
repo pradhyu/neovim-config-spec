@@ -52,6 +52,9 @@ function M.setup(user_opts)
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufEnter" }, {
     group = render_group,
     callback = function(args)
+      if not engine.is_buffer_enabled(args.buf) then
+        return
+      end
       debounced_render(args.buf)
     end,
   })
@@ -106,6 +109,10 @@ M.remove_slot = engine.remove_slot
 M.toggle_slot = engine.toggle_slot
 M.clear_all = engine.clear_all
 M.get_slots = function() return engine.slots end
+M.toggle_terminal = engine.toggle_terminal
+M.enable_terminal = engine.enable_terminal
+M.disable_terminal = engine.disable_terminal
+M.is_terminal_enabled = engine.is_buffer_enabled
 
 -- Forward Navigation APIs
 M.jump_next = navigation.jump_next

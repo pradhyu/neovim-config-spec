@@ -1,5 +1,6 @@
 local uv = vim.uv or vim.loop
 local config = require("terminal_enhancement.config")
+local is_windows = (vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1)
 
 local M = {}
 
@@ -192,7 +193,7 @@ end
 ---@param pid integer
 ---@return integer[]
 function M.get_direct_children(pid)
-  if not pid or pid <= 0 then
+  if not pid or pid <= 0 or is_windows then
     return {}
   end
 
@@ -220,9 +221,8 @@ function M.get_direct_children(pid)
   end
 
   -- 2. Fallback to pgrep -P <pid> ONLY when /proc is unavailable (macOS/BSD).
-  -- On Linux an empty children list is authoritative; forking a blocking pgrep for
-  -- every leaf process froze the UI while output-heavy commands were being polled.
-  if #children == 0 and not handle then
+  -- Never run on Windows (avoids slow blocking MSYS2/Cygwin subprocess stalls).
+  if #children == 0 and not handle and not is_windows and vim.fn.executable("pgrep") == 1 then
     local ok, pgrep_out = pcall(vim.fn.system, { "pgrep", "-P", tostring(pid) })
     if ok and vim.v.shell_error == 0 and pgrep_out and pgrep_out ~= "" then
       for line in pgrep_out:gmatch("%d+") do
@@ -270,8 +270,8 @@ function M.get_process_info(pid)
     end
   end
 
-  -- macOS / BSD fallback when /proc doesn't exist
-  if not comm or comm == "" or ppid == 0 then
+  -- macOS / BSD fallback when /proc doesn't exist (never run blocking `ps` on Windows)
+  if not is_windows and (not comm or comm == "" or ppid == 0) and vim.fn.executable("ps") == 1 then
     local ok, ps_out = pcall(vim.fn.system, { "ps", "-p", tostring(pid), "-o", "ppid=,comm=,args=" })
     if ok and vim.v.shell_error == 0 and ps_out and ps_out ~= "" then
       local ppid_str, comm_str, args_str = ps_out:match("^%s*(%d+)%s+([^%s]+)%s+(.*)$")
@@ -370,6 +370,9 @@ end
 ---@param inst_or_buf? table|integer
 ---@return string?
 function M.get_terminal_cwd(inst_or_buf)
+  if is_windows then
+    return nil
+  end
   local pid = M.get_terminal_pid(inst_or_buf)
   if not pid or pid <= 0 then
     return nil

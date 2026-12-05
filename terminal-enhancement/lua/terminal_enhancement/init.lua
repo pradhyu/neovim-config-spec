@@ -14,8 +14,12 @@ function M.setup(user_opts)
   require("terminal_enhancement.core.tmux").setup(user_opts)
   keymaps.setup()
 
+  local features = require("terminal_enhancement.core.features")
+
   local function setup_term_buffer(buf)
-    if vim.api.nvim_buf_is_valid(buf) and (vim.bo[buf].buftype == "terminal" or vim.bo[buf].filetype:match("terminal")) then
+    if vim.api.nvim_buf_is_valid(buf)
+      and (vim.bo[buf].buftype == "terminal" or vim.bo[buf].filetype:match("terminal"))
+      and features.is_enabled(buf) then
       local win = vim.fn.bufwinid(buf)
       if win ~= -1 and vim.api.nvim_win_is_valid(win) then
         require("terminal_enhancement.ui.window").apply_terminal_styling(buf, win)
@@ -36,6 +40,9 @@ function M.setup(user_opts)
     pattern = "*",
     callback = function(args)
       local buf = args.buf
+      if not features.is_enabled(buf) then
+        return
+      end
       setup_term_buffer(buf)
       terminal.set_default_from_buf(buf)
       if config.options.auto_insert then
@@ -56,11 +63,43 @@ function M.setup(user_opts)
   vim.api.nvim_create_autocmd({ "BufEnter", "TermEnter" }, {
     group = augroup,
     callback = function(args)
-      if vim.api.nvim_buf_is_valid(args.buf) and vim.bo[args.buf].buftype == "terminal" then
+      if vim.api.nvim_buf_is_valid(args.buf)
+        and vim.bo[args.buf].buftype == "terminal"
+        and features.is_enabled(args.buf) then
         terminal.set_default_from_buf(args.buf)
       end
     end,
   })
+end
+
+---Enable terminal-enhancement plugin for current or specified terminal
+---@param id_or_buf? string|integer
+---@return boolean|nil
+function M.enable(id_or_buf)
+  return require("terminal_enhancement.core.features").enable(id_or_buf)
+end
+
+---Disable terminal-enhancement plugin for current or specified terminal
+---@param id_or_buf? string|integer
+---@return boolean|nil
+function M.disable(id_or_buf)
+  return require("terminal_enhancement.core.features").disable(id_or_buf)
+end
+
+---Toggle terminal-enhancement plugin ON/OFF for current or specified terminal
+---@param id_or_buf? string|integer
+---@return boolean|nil
+function M.toggle_enabled(id_or_buf)
+  return require("terminal_enhancement.core.features").toggle_enabled(id_or_buf)
+end
+
+---Check whether terminal-enhancement plugin is enabled for current or specified terminal
+---@param id_or_buf? string|integer
+---@return boolean
+function M.is_enabled(id_or_buf)
+  local features = require("terminal_enhancement.core.features")
+  local buf = features.resolve_term_buf(id_or_buf)
+  return features.is_enabled(buf)
 end
 
 ---Toggle default or named terminal

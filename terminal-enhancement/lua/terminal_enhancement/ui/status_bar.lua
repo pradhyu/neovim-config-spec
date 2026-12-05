@@ -148,6 +148,13 @@ local function get_terminal_directory(buf)
   return ""
 end
 
+---Escape literal `%` characters so Neovim statusline/winbar never misparses command text
+---@param s string
+---@return string
+local function escape_stl(s)
+  return (tostring(s or ""):gsub("%%", "%%%%"))
+end
+
 ---Format a clean lower status bar string for a terminal window/buffer
 ---@param buf integer
 ---@return string
@@ -157,13 +164,13 @@ function M.render(buf)
   end
 
   local cache = term_status_cache[buf] or {}
-  local internal_name = cache.internal_name or get_internal_name(buf)
-  local buf_name = cache.buf_name or get_buffer_name(buf)
-  local shell = cache.shell or "term"
-  local cwd = cache.cwd or get_terminal_directory(buf)
+  local internal_name = escape_stl(cache.internal_name or get_internal_name(buf))
+  local buf_name = escape_stl(cache.buf_name or get_buffer_name(buf))
+  local shell = escape_stl(cache.shell or "term")
+  local cwd = escape_stl(cache.cwd or get_terminal_directory(buf))
   local pid = cache.pid
   local last_cmd = cache.cmd or ""
-  local duration = cache.duration or ""
+  local duration = escape_stl(cache.duration or "")
 
   -- Clean and truncate command if needed
   if last_cmd ~= "" then
@@ -171,7 +178,7 @@ function M.render(buf)
     if #c > 45 then
       c = c:sub(1, 42) .. "..."
     end
-    last_cmd = " ⚡ " .. c
+    last_cmd = " ⚡ " .. escape_stl(c)
   end
 
   local dur_badge = (duration ~= "") and string.format(" %%#DiagnosticInfo#⏱️ %s%%#StatusLine#", duration) or ""
@@ -276,11 +283,11 @@ function M.update_window(win, buf)
     })
     pcall(vim.api.nvim_set_option_value, "winbar", "", { win = win })
   else
-    -- Split / Normal Window: use dynamic statusline expression & winbar for laststatus=3
-    local expr = "%!v:lua.require('terminal_enhancement.ui.status_bar').draw()"
-    pcall(vim.api.nvim_set_option_value, "statusline", expr, { win = win })
+    -- Split / Normal Window: assign pre-rendered static string (ZERO per-redraw Lua evals under heavy log output)
+    local rendered = M.render(buf)
+    pcall(vim.api.nvim_set_option_value, "statusline", rendered, { win = win })
     if vim.o.laststatus == 3 then
-      pcall(vim.api.nvim_set_option_value, "winbar", expr, { win = win })
+      pcall(vim.api.nvim_set_option_value, "winbar", rendered, { win = win })
     end
   end
 end
@@ -342,6 +349,9 @@ function M.record_duration(buf, duration)
   M.update_buffer(buf)
 end
 
+---Track attached status bar augroups per buffer: { [buf] = { [win] = group_name } }
+local attached_groups = {}
+
 ---Attach lower status bar to a terminal window
 ---@param buf integer
 ---@param win integer
@@ -350,16 +360,27 @@ function M.attach(buf, win)
     return
   end
 
+  if not require("terminal_enhancement.core.features").is_enabled(buf) then
+    return
+  end
+
   -- Initial fast render and clearing of sticky winbar
   M.update_window(win, buf)
 
   -- Minimalist event group: ONLY on focus change, ZERO overhead on scroll or typing
-  local group = vim.api.nvim_create_augroup("TermEnhanceStatusBar_" .. buf .. "_" .. win, { clear = true })
+  local group_name = "TermEnhanceStatusBar_" .. buf .. "_" .. win
+  local group = vim.api.nvim_create_augroup(group_name, { clear = true })
+  attached_groups[buf] = attached_groups[buf] or {}
+  attached_groups[buf][win] = group_name
 
   vim.api.nvim_create_autocmd({ "BufEnter", "TermEnter", "TermLeave", "ModeChanged" }, {
     group = group,
     buffer = buf,
     callback = function()
+      if not require("terminal_enhancement.core.features").is_enabled(buf) then
+        M.detach(buf, win)
+        return
+      end
       if vim.api.nvim_win_is_valid(win) and vim.api.nvim_buf_is_valid(buf) then
         M.update_window(win, buf)
       end
@@ -367,16 +388,61 @@ function M.attach(buf, win)
   })
 end
 
+---Detach lower status bar and its autocmds from a specific terminal window
+---@param buf integer
+---@param win integer
+function M.detach(buf, win)
+  local group_name = "TermEnhanceStatusBar_" .. tostring(buf) .. "_" .. tostring(win)
+  pcall(vim.api.nvim_del_augroup_by_name, group_name)
+  if attached_groups[buf] then
+    attached_groups[buf][win] = nil
+  end
+  render_cache[buf] = nil
+
+  if win and vim.api.nvim_win_is_valid(win) then
+    pcall(vim.api.nvim_set_option_value, "statusline", "", { win = win })
+    pcall(vim.api.nvim_set_option_value, "winbar", "", { win = win })
+    local cfg = vim.api.nvim_win_get_config(win)
+    if cfg.relative and cfg.relative ~= "" then
+      pcall(vim.api.nvim_win_set_config, win, { footer = "" })
+    end
+  end
+end
+
+---Detach lower status bar from all windows displaying this terminal buffer
+---@param buf integer
+function M.detach_buffer(buf)
+  local seen = {}
+  if attached_groups[buf] then
+    for win, _ in pairs(attached_groups[buf]) do
+      seen[win] = true
+      M.detach(buf, win)
+    end
+    attached_groups[buf] = nil
+  end
+  if buf and vim.api.nvim_buf_is_valid(buf) then
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+      if not seen[win] then
+        M.detach(buf, win)
+      end
+    end
+  end
+  render_cache[buf] = nil
+end
+
 ---Toggle lower status bar on or off
 function M.toggle()
   config.options.status_bar = config.options.status_bar or {}
   config.options.status_bar.enabled = not (config.options.status_bar.enabled ~= false)
   local state = config.options.status_bar.enabled and "ENABLED" or "DISABLED"
+  local features = require("terminal_enhancement.core.features")
 
   for _, win in ipairs(vim.api.nvim_list_wins()) do
     if vim.api.nvim_win_is_valid(win) then
       local b = vim.api.nvim_win_get_buf(win)
-      if vim.api.nvim_buf_is_valid(b) and (vim.bo[b].buftype == "terminal" or vim.bo[b].filetype:match("terminal")) then
+      if vim.api.nvim_buf_is_valid(b)
+        and (vim.bo[b].buftype == "terminal" or vim.bo[b].filetype:match("terminal"))
+        and features.is_enabled(b) then
         pcall(vim.api.nvim_set_option_value, "winbar", "", { win = win })
         if config.options.status_bar.enabled then
           M.update_window(win, b)
