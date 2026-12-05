@@ -16,9 +16,10 @@ M.list = {
   capture_output = "Capture command output into history after each send",
   clipboard = "Copy captured output to the system clipboard",
   flash = "Flash-highlight the sent source lines",
+  lazy_scrollback = "Lean live terminal buffer + lazy on-demand paged disk scrollback",
 }
 
-M.order = { "status_bar", "track_duration", "capture_output", "clipboard", "flash" }
+M.order = { "status_bar", "track_duration", "capture_output", "clipboard", "flash", "lazy_scrollback" }
 
 local function term_id_for_buf(buf)
   if buf and buf > 0 and vim.api.nvim_buf_is_valid(buf) and vim.b[buf].term_enhance_id then

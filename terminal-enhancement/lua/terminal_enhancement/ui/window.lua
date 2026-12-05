@@ -54,8 +54,11 @@ function M.apply_terminal_styling(buf, win)
     vim.api.nvim_set_option_value("list", false, { win = win })
   end
 
-  if opts.scrollback and type(opts.scrollback) == "number" and opts.scrollback > 0 and vim.bo[buf].buftype == "terminal" then
-    pcall(vim.api.nvim_set_option_value, "scrollback", opts.scrollback, { buf = buf })
+  local ls_opts = opts.lazy_scrollback or {}
+  local target_scrollback = (ls_opts.enabled ~= false and features.enabled(buf, "lazy_scrollback") and ls_opts.live_lines)
+    or opts.scrollback
+  if target_scrollback and type(target_scrollback) == "number" and target_scrollback > 0 and vim.bo[buf].buftype == "terminal" then
+    pcall(vim.api.nvim_set_option_value, "scrollback", target_scrollback, { buf = buf })
   end
 
   vim.api.nvim_set_option_value(

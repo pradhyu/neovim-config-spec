@@ -466,4 +466,10 @@ function M.tmux_status()
   return M.tmux.status()
 end
 
+---Open lazy paged scrollback viewer for current or specified terminal
+---@param id_or_buf? string|integer
+function M.scrollback(id_or_buf)
+  return require("terminal_enhancement.core.lazy_scrollback").open_viewer(id_or_buf)
+end
+
 return M

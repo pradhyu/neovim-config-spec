@@ -422,10 +422,15 @@ function M.toggle(id, cmd, direction, title, focus)
   end
 
   if not is_term_buf and (not inst.job_id or inst.job_id <= 0) then
+    local lazy_sb = require("terminal_enhancement.core.lazy_scrollback")
     vim.api.nvim_win_call(win, function()
       local ok, job = pcall(vim.fn.jobstart, inst.cmd or vim.o.shell, {
         term = true,
+        on_stdout = function(_, data)
+          lazy_sb.on_stdout(inst.buf, data)
+        end,
         on_exit = function()
+          lazy_sb.detach(inst.buf)
           if inst.win and vim.api.nvim_win_is_valid(inst.win) then
             pcall(vim.api.nvim_win_close, inst.win, true)
             inst.win = nil
@@ -441,6 +446,7 @@ function M.toggle(id, cmd, direction, title, focus)
       })
       if ok then
         inst.job_id = job
+        lazy_sb.attach(inst.buf, term_id)
       end
     end)
   end
@@ -654,9 +660,14 @@ function M.open_as_buffer(id)
   window_ui.apply_terminal_styling(inst.buf, vim.api.nvim_get_current_win())
 
   if not inst.job_id or inst.job_id <= 0 then
+    local lazy_sb = require("terminal_enhancement.core.lazy_scrollback")
     inst.job_id = vim.fn.jobstart(inst.cmd or vim.o.shell, {
       term = true,
+      on_stdout = function(_, data)
+        lazy_sb.on_stdout(inst.buf, data)
+      end,
       on_exit = function()
+        lazy_sb.detach(inst.buf)
         if vim.api.nvim_buf_is_valid(inst.buf) then
           pcall(vim.api.nvim_buf_delete, inst.buf, { force = true })
         end
@@ -666,6 +677,9 @@ function M.open_as_buffer(id)
         end
       end,
     })
+    if inst.job_id and inst.job_id > 0 then
+      lazy_sb.attach(inst.buf, term_id)
+    end
   end
 
   if config.options.auto_insert then

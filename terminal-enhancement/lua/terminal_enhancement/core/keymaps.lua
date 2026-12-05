@@ -77,6 +77,11 @@ function M.attach_to_buffer(buf, win)
   set_buf_map("t", "<M-z>", toggle_zoom)
   set_buf_map("t", "<M-m>", toggle_zoom)
 
+  -- Lazy paged scrollback viewer (loads older output on demand from disk spool)
+  set_buf_map("n", "gS", function()
+    require("terminal_enhancement.core.lazy_scrollback").open_viewer(buf)
+  end)
+
   vim.b[buf].term_enhance_attached_keymaps = attached
 end
 
@@ -172,6 +177,10 @@ function M.setup()
   vim.keymap.set("n", "<leader>t<space>", function()
     require("terminal_enhancement.core.terminal").filter_interactive()
   end, { desc = "Terminal Switcher / Fuzzy Finder" })
+
+  vim.keymap.set("n", "<leader>tS", function()
+    require("terminal_enhancement.core.lazy_scrollback").open_viewer()
+  end, { desc = "Open Lazy Terminal Scrollback (Paged)" })
 
   -- Direct switcher shortcuts
   vim.keymap.set("n", "<A-t>", function()

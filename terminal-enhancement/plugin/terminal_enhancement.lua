@@ -777,3 +777,12 @@ end, {
   end,
   desc = "Toggle a performance feature for current terminal: :TermFeature [name] [on|off|toggle]",
 })
+
+vim.api.nvim_create_user_command("TermScrollback", function(opts)
+  local arg = opts.args ~= "" and opts.args or nil
+  term_enh.scrollback(arg)
+end, {
+  nargs = "?",
+  complete = get_term_ids,
+  desc = "Open lazy paged scrollback viewer (loads older lines on demand from disk)",
+})

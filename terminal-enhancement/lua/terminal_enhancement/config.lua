@@ -32,7 +32,16 @@ M.defaults = {
   },
   auto_insert = true,
   clean_buffer = true,
-  scrollback = 5000, -- Bounded scrollback reduces redraw/memory lag on heavy log streams (nil = Neovim default)
+  scrollback = 5000, -- Fallback scrollback when lazy_scrollback is disabled (nil = Neovim default)
+  lazy_scrollback = {
+    enabled = true,                 -- Keep live terminal buffer lean and spool full history to disk lazily (Linux/macOS/Windows)
+    live_lines = 500,               -- Max lines kept in active :terminal buffer (dramatically lowers flood/redraw CPU)
+    page_bytes = 64 * 1024,         -- Chunk size (~64 KB) loaded on demand when scrolling older history
+    max_bytes = 50 * 1024 * 1024,   -- Hard cap per terminal spool file (50 MB)
+    flush_interval_ms = 150,        -- Async disk flush debounce
+    flush_threshold_bytes = 64 * 1024,
+    auto_open_on_top = true,        -- Auto-open paged scrollback when scrolling past line 1 in Normal mode
+  },
   smart_navigation = true,
   smart_link_resolver = true,
   bracketed_paste = true,
@@ -81,6 +90,7 @@ M.defaults = {
     capture_output = true,  -- capture output into history after send
     clipboard = true,       -- copy captured output to system clipboard
     flash = true,           -- flash-highlight sent source lines
+    lazy_scrollback = true, -- lean live buffer + on-demand paged disk scrollback
   },
   -- Per-terminal overrides keyed by terminal ID, e.g.
   --   per_terminal = { htop = { enabled = false } }            -- completely disable plugin on this terminal
