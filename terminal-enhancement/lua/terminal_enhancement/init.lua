@@ -264,8 +264,9 @@ function M.select_target()
 end
 
 ---Get all active terminal instances
-function M.get_active_terminals()
-  return terminal.get_active_terminals()
+---@param opts? { deep?: boolean, fast?: boolean }
+function M.get_active_terminals(opts)
+  return terminal.get_active_terminals(opts)
 end
 
 ---Kill terminal by ID or buffer number

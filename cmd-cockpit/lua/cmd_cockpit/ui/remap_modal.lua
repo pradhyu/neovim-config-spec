@@ -10,6 +10,8 @@ function M.open(entry, on_done)
   local mode = entry and entry.mode or "n"
   local old_lhs = entry and entry.lhs or ""
 
+  local prompt_new_lhs
+
   local function prompt_old_lhs()
     if old_lhs ~= "" then
       prompt_new_lhs()
@@ -22,7 +24,7 @@ function M.open(entry, on_done)
     end
   end
 
-  function prompt_new_lhs()
+  prompt_new_lhs = function()
     vim.ui.input({ prompt = string.format("New Keybinding for '%s' [%s]: ", old_lhs, mode) }, function(new_input)
       if not new_input or new_input == "" then return end
       local new_lhs = vim.trim(new_input)

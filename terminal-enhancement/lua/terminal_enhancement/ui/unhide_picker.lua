@@ -194,16 +194,17 @@ function M.open()
     table.insert(lines, string.format(" %d hidden total • %d marked to unhide", #hidden_list, marked_count))
 
     vim.api.nvim_buf_set_lines(list_buf, 0, -1, false, lines)
+    vim.api.nvim_buf_clear_namespace(list_buf, ns_id, 0, -1)
 
     for idx, item in ipairs(hidden_list) do
       local line_idx = idx + 1
       local is_marked = selected[item.id] == true
       if is_marked then
-        vim.api.nvim_buf_add_highlight(list_buf, ns_id, "DiagnosticOk", line_idx, 1, 4)
+        vim.api.nvim_buf_set_extmark(list_buf, ns_id, line_idx, 1, { end_col = 4, hl_group = "DiagnosticOk" })
       else
-        vim.api.nvim_buf_add_highlight(list_buf, ns_id, "Comment", line_idx, 1, 4)
+        vim.api.nvim_buf_set_extmark(list_buf, ns_id, line_idx, 1, { end_col = 4, hl_group = "Comment" })
       end
-      vim.api.nvim_buf_add_highlight(list_buf, ns_id, "Keyword", line_idx, 7, 7 + #(item.shell_type or "bash") + 2)
+      vim.api.nvim_buf_set_extmark(list_buf, ns_id, line_idx, 7, { end_col = 7 + #(item.shell_type or "bash") + 2, hl_group = "Keyword" })
     end
 
     update_preview()
@@ -212,10 +213,17 @@ function M.open()
   render()
   pcall(vim.api.nvim_win_set_cursor, list_win, { 3, 1 })
 
-  -- Update live preview on cursor move
+  -- Update live preview on cursor move (skip horizontal moves on same row)
+  local last_preview_row = nil
   vim.api.nvim_create_autocmd("CursorMoved", {
     buffer = list_buf,
-    callback = update_preview,
+    callback = function()
+      if not vim.api.nvim_win_is_valid(list_win) then return end
+      local row = vim.api.nvim_win_get_cursor(list_win)[1]
+      if row == last_preview_row then return end
+      last_preview_row = row
+      update_preview()
+    end,
   })
 
   local function get_targets_to_unhide()

@@ -30,13 +30,14 @@ end
 ---Normalize a key string for clean presentation and partial matching
 ---E.g. " fe" -> "<leader>fe", "\27" -> "<Esc>"
 ---@param lhs string
+---@param precomputed_leader? string
 ---@return string display_lhs, string clean_lhs
-function M.normalize_chord(lhs)
+function M.normalize_chord(lhs, precomputed_leader)
   if not lhs or lhs == "" then
     return "", ""
   end
 
-  local leader_char = get_leader_char()
+  local leader_char = precomputed_leader or get_leader_char()
   local display = lhs
 
   -- If it starts with current mapleader (or standard space / backslash leader)
@@ -85,6 +86,10 @@ function M.get_keychords(mode, buf)
 
   local entries = {}
   local seen = {}
+  local leader_char = get_leader_char()
+  local include_buf_local = config.options.include_buffer_local
+  local target_buf = include_buf_local and (buf or vim.api.nvim_get_current_buf()) or nil
+  local valid_buf = target_buf and target_buf > 0 and vim.api.nvim_buf_is_valid(target_buf)
 
   for _, m in ipairs(modes) do
     -- 1. Global keymaps
@@ -93,10 +98,10 @@ function M.get_keychords(mode, buf)
       local raw_lhs = map.lhs or ""
       local desc = map.desc or ""
       if should_include(raw_lhs, desc) then
-        local key = string.format("%s:%s", m, raw_lhs)
+        local key = m .. ":" .. raw_lhs
         if not seen[key] then
           seen[key] = true
-          local display_lhs, clean_lhs = M.normalize_chord(raw_lhs)
+          local display_lhs, clean_lhs = M.normalize_chord(raw_lhs, leader_char)
           local rhs_str = map.rhs or (map.callback and "[Lua Callback]" or "")
 
           table.insert(entries, {
@@ -119,36 +124,33 @@ function M.get_keychords(mode, buf)
     end
 
     -- 2. Buffer-local keymaps
-    if config.options.include_buffer_local then
-      local target_buf = buf or vim.api.nvim_get_current_buf()
-      if target_buf and target_buf > 0 and vim.api.nvim_buf_is_valid(target_buf) then
-        local buf_maps = vim.api.nvim_buf_get_keymap(target_buf, m)
-        for _, map in ipairs(buf_maps) do
-          local raw_lhs = map.lhs or ""
-          local desc = map.desc or ""
-          if should_include(raw_lhs, desc) then
-            local key = string.format("%s:%s:buf%d", m, raw_lhs, target_buf)
-            if not seen[key] then
-              seen[key] = true
-              local display_lhs, clean_lhs = M.normalize_chord(raw_lhs)
-              local rhs_str = map.rhs or (map.callback and "[Lua Callback]" or "")
+    if valid_buf then
+      local buf_maps = vim.api.nvim_buf_get_keymap(target_buf, m)
+      for _, map in ipairs(buf_maps) do
+        local raw_lhs = map.lhs or ""
+        local desc = map.desc or ""
+        if should_include(raw_lhs, desc) then
+          local key = m .. ":" .. raw_lhs .. ":buf" .. tostring(target_buf)
+          if not seen[key] then
+            seen[key] = true
+            local display_lhs, clean_lhs = M.normalize_chord(raw_lhs, leader_char)
+            local rhs_str = map.rhs or (map.callback and "[Lua Callback]" or "")
 
-              table.insert(entries, {
-                raw_lhs = raw_lhs,
-                display_lhs = display_lhs,
-                clean_lhs = clean_lhs,
-                rhs = rhs_str,
-                desc = desc,
-                mode = m,
-                buffer = target_buf,
-                silent = map.silent == 1,
-                noremap = map.noremap == 1,
-                nowait = map.nowait == 1,
-                expr = map.expr == 1,
-                is_plug = raw_lhs:match("^<[pP]lug>") ~= nil,
-                callback = map.callback,
-              })
-            end
+            table.insert(entries, {
+              raw_lhs = raw_lhs,
+              display_lhs = display_lhs,
+              clean_lhs = clean_lhs,
+              rhs = rhs_str,
+              desc = desc,
+              mode = m,
+              buffer = target_buf,
+              silent = map.silent == 1,
+              noremap = map.noremap == 1,
+              nowait = map.nowait == 1,
+              expr = map.expr == 1,
+              is_plug = raw_lhs:match("^<[pP]lug>") ~= nil,
+              callback = map.callback,
+            })
           end
         end
       end
@@ -156,10 +158,11 @@ function M.get_keychords(mode, buf)
   end
 
   local tracker = require("super_keychord.core.tracker")
+  local now = os.time()
 
-  -- Populate frecency usage metrics for each entry
+  -- Populate frecency usage metrics for each entry (hoisted os.time())
   for _, entry in ipairs(entries) do
-    local score, count, is_frequent = tracker.get_frecency_score(entry.display_lhs, entry.raw_lhs)
+    local score, count, is_frequent = tracker.get_frecency_score(entry.display_lhs, entry.raw_lhs, now)
     entry.frecency_score = score
     entry.usage_count = count
     entry.is_frequent = is_frequent

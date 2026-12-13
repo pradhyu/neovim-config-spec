@@ -114,15 +114,23 @@ function M.reset_all()
   M.save()
 end
 
+local function notify_tracker()
+  local tracker = package.loaded["cmd_cockpit.core.tracker"]
+  if tracker and tracker.invalidate_cache then
+    tracker.invalidate_cache()
+  end
+end
+
 ---Save overrides to state file
 function M.save()
   local file = get_overrides_state_file()
-  local encoded = vim.fn.json_encode(M.overrides)
+  local encoded = vim.json.encode(M.overrides)
   local f = io.open(file, "w")
   if f then
     f:write(encoded)
     f:close()
   end
+  notify_tracker()
 end
 
 ---Load and apply overrides from state file
@@ -134,7 +142,7 @@ function M.load_and_apply()
   f:close()
 
   if content and content ~= "" then
-    local ok, data = pcall(vim.fn.json_decode, content)
+    local ok, data = pcall(vim.json.decode, content)
     if ok and type(data) == "table" then
       M.overrides = data
       for _, ov in pairs(M.overrides) do
@@ -146,6 +154,7 @@ function M.load_and_apply()
           })
         end
       end
+      notify_tracker()
     end
   end
 end

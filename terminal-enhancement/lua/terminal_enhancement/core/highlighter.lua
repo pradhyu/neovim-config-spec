@@ -3,6 +3,7 @@ local config = require("terminal_enhancement.config")
 local M = {}
 
 local ns_id = vim.api.nvim_create_namespace("terminal_enhancement_hl")
+local flash_gen = {} -- bufnr -> monotonic generation to avoid clearing newer flashes
 
 ---Flash highlight a range of lines or characters in buffer
 ---@param bufnr integer
@@ -21,6 +22,9 @@ function M.flash_range(bufnr, start_row, start_col, end_row, end_col, opts)
   local hl_group = hl_opts.hl_group or "IncSearch"
   local duration = hl_opts.duration or 150
 
+  flash_gen[bufnr] = (flash_gen[bufnr] or 0) + 1
+  local my_gen = flash_gen[bufnr]
+
   -- Clear any previous highlights in namespace for this buffer
   vim.api.nvim_buf_clear_namespace(bufnr, ns_id, 0, -1)
 
@@ -38,9 +42,9 @@ function M.flash_range(bufnr, start_row, start_col, end_row, end_col, opts)
     })
   end
 
-  -- Set timer to clear the highlight
+  -- Set timer to clear the highlight only if no newer flash replaced it
   vim.defer_fn(function()
-    if vim.api.nvim_buf_is_valid(bufnr) then
+    if flash_gen[bufnr] == my_gen and vim.api.nvim_buf_is_valid(bufnr) then
       vim.api.nvim_buf_clear_namespace(bufnr, ns_id, 0, -1)
     end
   end, duration)

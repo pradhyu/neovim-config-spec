@@ -207,16 +207,39 @@ function M.open_bottom_pane(scope_or_buf)
     end
   end, k_opts)
 
+  local preview_timer = vim.uv.new_timer()
+  local last_preview_row = -1
+
+  local function debounced_preview()
+    if not vim.api.nvim_win_is_valid(qf_win) then
+      return
+    end
+    local row = vim.api.nvim_win_get_cursor(qf_win)[1]
+    if row == last_preview_row then
+      return
+    end
+    last_preview_row = row
+    if preview_timer and not preview_timer:is_closing() then
+      preview_timer:stop()
+      preview_timer:start(50, 0, vim.schedule_wrap(preview_current_item))
+    end
+  end
+
   local augroup = vim.api.nvim_create_augroup(string.format("SmartHighlighterQfPreview_%d", qf_buf), { clear = true })
   vim.api.nvim_create_autocmd({ "CursorMoved" }, {
     group = augroup,
     buffer = qf_buf,
-    callback = preview_current_item,
+    callback = debounced_preview,
   })
   vim.api.nvim_create_autocmd({ "BufWipeout", "BufDelete" }, {
     group = augroup,
     buffer = qf_buf,
     callback = function()
+      if preview_timer and not preview_timer:is_closing() then
+        preview_timer:stop()
+        preview_timer:close()
+      end
+      preview_timer = nil
       pcall(vim.api.nvim_del_augroup_by_id, augroup)
     end,
     once = true,

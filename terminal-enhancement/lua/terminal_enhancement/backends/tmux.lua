@@ -23,15 +23,26 @@ function M.send(text, opts, lang, on_done)
 
   local target = (opts and opts.tmux and opts.tmux.target) or "{last}"
 
-  local tmpfile = vim.fn.tempname()
-  local f = io.open(tmpfile, "w")
-  if f then
-    f:write(text)
-    f:close()
-    vim.fn.system(string.format("tmux load-buffer %s && tmux paste-buffer -p -t %s", vim.fn.shellescape(tmpfile), vim.fn.shellescape(target)))
-    os.remove(tmpfile)
+  -- Non-blocking async dispatch via stdin (zero sync temp file I/O, zero main-loop block)
+  if vim.system then
+    vim.system({ "tmux", "load-buffer", "-" }, { stdin = text, timeout = 3000 }, function(res)
+      if res and res.code == 0 then
+        vim.system({ "tmux", "paste-buffer", "-p", "-t", target }, { timeout = 3000 })
+      else
+        vim.system({ "tmux", "send-keys", "-t", target, text }, { timeout = 3000 })
+      end
+    end)
   else
-    vim.fn.system(string.format("tmux send-keys -t %s %s", vim.fn.shellescape(target), vim.fn.shellescape(text)))
+    local tmpfile = vim.fn.tempname()
+    local f = io.open(tmpfile, "w")
+    if f then
+      f:write(text)
+      f:close()
+      vim.fn.system(string.format("tmux load-buffer %s && tmux paste-buffer -p -t %s", vim.fn.shellescape(tmpfile), vim.fn.shellescape(target)))
+      os.remove(tmpfile)
+    else
+      vim.fn.system(string.format("tmux send-keys -t %s %s", vim.fn.shellescape(target), vim.fn.shellescape(text)))
+    end
   end
 
   local preview = text:gsub("\27%[[0-9;?]*[a-zA-Z]", ""):sub(1, 40):gsub("\n", " ")

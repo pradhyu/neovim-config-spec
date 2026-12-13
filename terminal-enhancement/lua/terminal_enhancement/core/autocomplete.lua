@@ -195,7 +195,35 @@ function M.refresh_cache()
   end
 
   M.cached_commands = list
+  M.cached_lower = {}
+  for i = 1, #list do
+    M.cached_lower[i] = list[i]:lower()
+  end
   cache_loaded = true
+end
+
+---Add a single newly executed command to the front of the in-memory autocomplete cache (zero disk I/O)
+---@param cmd string
+function M.add_command(cmd)
+  if not cmd or cmd == "" then
+    return
+  end
+  local clean = vim.trim(cmd:gsub("\n.*$", ""))
+  if clean == "" then
+    return
+  end
+  M.cached_commands = M.cached_commands or {}
+  M.cached_lower = M.cached_lower or {}
+  local lower = clean:lower()
+  for i = 1, #M.cached_commands do
+    if M.cached_commands[i] == clean then
+      table.remove(M.cached_commands, i)
+      table.remove(M.cached_lower, i)
+      break
+    end
+  end
+  table.insert(M.cached_commands, 1, clean)
+  table.insert(M.cached_lower, 1, lower)
 end
 
 ---Get auto-completion / fish ghost text suggestion for a given user input prefix
@@ -216,13 +244,17 @@ function M.get_suggestion(input)
 
   local prefix = input
   local prefix_lower = input:lower()
+  local prefix_len = #prefix_lower
   local matches = {}
   local exact_prefix_matches = {}
   local contains_matches = {}
+  local cmds = M.cached_commands
+  local lowers = M.cached_lower or {}
 
-  for _, cmd in ipairs(M.cached_commands) do
-    local cmd_lower = cmd:lower()
-    if cmd_lower:sub(1, #prefix_lower) == prefix_lower then
+  for i = 1, #cmds do
+    local cmd = cmds[i]
+    local cmd_lower = lowers[i] or cmd:lower()
+    if cmd_lower:sub(1, prefix_len) == prefix_lower then
       if cmd ~= prefix then
         table.insert(exact_prefix_matches, cmd)
       end

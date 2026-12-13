@@ -344,6 +344,7 @@ function M.attach(buf, term_id)
     truncated = false,
     flush_timer = nil,
     closed = false,
+    _opts = opts,
   }
   M.spools[buf] = spool
 
@@ -399,7 +400,7 @@ function M.attach(buf, term_id)
   return spool
 end
 
----Append raw stdout lines from jobstart on_stdout into the async spool (zero sync I/O)
+---Append raw stdout lines from jobstart on_stdout into the async spool (zero sync I/O, reusable timer)
 ---@param buf integer
 ---@param data string[]
 function M.on_stdout(buf, data)
@@ -408,7 +409,7 @@ function M.on_stdout(buf, data)
     return
   end
 
-  local opts = get_opts()
+  local opts = spool._opts or get_opts()
   if (spool.total_bytes + spool.pending_bytes) >= opts.max_bytes then
     spool.truncated = true
     return
@@ -428,18 +429,16 @@ function M.on_stdout(buf, data)
     return
   end
 
+  -- Reuse a single libuv timer handle per spool (zero per-debounce timer allocation/close churn)
   if not spool.flush_timer then
-    local timer = uv.new_timer()
-    if timer then
-      spool.flush_timer = timer
-      timer:start(opts.flush_interval_ms, 0, function()
-        stop_timer(timer)
-        if spool.flush_timer == timer then
-          spool.flush_timer = nil
-        end
-        flush_spool(spool)
-      end)
-    end
+    spool.flush_timer = uv.new_timer()
+  end
+  if spool.flush_timer and not spool._timer_armed then
+    spool._timer_armed = true
+    spool.flush_timer:start(opts.flush_interval_ms, 0, function()
+      spool._timer_armed = false
+      flush_spool(spool)
+    end)
   end
 end
 

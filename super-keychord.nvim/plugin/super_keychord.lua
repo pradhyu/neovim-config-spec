@@ -3,7 +3,12 @@ if vim.g.loaded_super_keychord == 1 then
 end
 vim.g.loaded_super_keychord = 1
 
-local sk = require("super_keychord")
+-- Lazy proxy so commands/keymaps do not eagerly require the full plugin on startup
+local sk = setmetatable({}, {
+  __index = function(_, key)
+    return require("super_keychord")[key]
+  end,
+})
 local config = require("super_keychord.config")
 
 -- =============================================================================

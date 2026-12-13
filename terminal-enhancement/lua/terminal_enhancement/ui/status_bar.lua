@@ -382,7 +382,10 @@ function M.draw()
   return str
 end
 
----Update the lower status bar / footer of a window (instant, flicker-free)
+---Track last applied winbar/statusline/float config per window so identical values skip redundant redraws
+local last_applied = {} -- win -> { mode, statusline, winbar, footer, title }
+
+---Update the lower status bar / footer of a window (instant, flicker-free, diffed)
 ---@param win integer
 ---@param buf integer
 function M.update_window(win, buf)
@@ -391,13 +394,17 @@ function M.update_window(win, buf)
   end
   render_cache[buf] = nil
 
+  local prev = last_applied[win]
   local status_opts = config.options.status_bar or config.options.sticky_scroll or {}
   if status_opts.enabled == false or not require("terminal_enhancement.core.features").enabled(buf, "status_bar") then
-    pcall(vim.api.nvim_set_option_value, "statusline", "", { win = win })
-    pcall(vim.api.nvim_set_option_value, "winbar", "", { win = win })
-    local cfg = vim.api.nvim_win_get_config(win)
-    if cfg.relative and cfg.relative ~= "" then
-      pcall(vim.api.nvim_win_set_config, win, { footer = "" })
+    if not prev or prev.disabled ~= true or prev.buf ~= buf then
+      pcall(vim.api.nvim_set_option_value, "statusline", "", { win = win })
+      pcall(vim.api.nvim_set_option_value, "winbar", "", { win = win })
+      local cfg = vim.api.nvim_win_get_config(win)
+      if cfg.relative and cfg.relative ~= "" then
+        pcall(vim.api.nvim_win_set_config, win, { footer = "" })
+      end
+      last_applied[win] = { buf = buf, disabled = true }
     end
     return
   end
@@ -406,28 +413,50 @@ function M.update_window(win, buf)
   if cfg.relative and cfg.relative ~= "" then
     -- Floating Window: render top command breadcrumb in title + status in border footer
     local footer_text = M.render_float_footer(buf)
+    local title_bc = M.render_float_title(buf) or ""
+    if prev and prev.buf == buf and prev.is_float and prev.footer == footer_text and prev.title == title_bc then
+      return
+    end
     local win_cfg = {
       footer = footer_text,
       footer_pos = "left",
     }
-    local title_bc = M.render_float_title(buf)
-    if title_bc and title_bc ~= "" then
+    if title_bc ~= "" then
       win_cfg.title = title_bc
       win_cfg.title_pos = "left"
     end
     pcall(vim.api.nvim_win_set_config, win, win_cfg)
-    pcall(vim.api.nvim_set_option_value, "winbar", "", { win = win })
+    if not prev or prev.winbar ~= "" then
+      pcall(vim.api.nvim_set_option_value, "winbar", "", { win = win })
+    end
+    last_applied[win] = {
+      buf = buf,
+      is_float = true,
+      footer = footer_text,
+      title = title_bc,
+      winbar = "",
+    }
   else
     -- Split / Normal Window: pre-rendered static winbar (top command breadcrumb) + statusline
     -- (ZERO per-redraw Lua evals under heavy log output)
     local rendered = M.render(buf)
-    pcall(vim.api.nvim_set_option_value, "statusline", rendered, { win = win })
     local bc = M.render_breadcrumb(buf)
-    if bc ~= "" then
-      pcall(vim.api.nvim_set_option_value, "winbar", bc, { win = win })
-    elseif vim.o.laststatus == 3 then
-      pcall(vim.api.nvim_set_option_value, "winbar", rendered, { win = win })
+    local target_winbar = bc ~= "" and bc or (vim.o.laststatus == 3 and rendered or nil)
+    if prev and prev.buf == buf and not prev.is_float and prev.statusline == rendered and prev.winbar == target_winbar then
+      return
     end
+    if not prev or prev.statusline ~= rendered then
+      pcall(vim.api.nvim_set_option_value, "statusline", rendered, { win = win })
+    end
+    if target_winbar ~= nil and (not prev or prev.winbar ~= target_winbar) then
+      pcall(vim.api.nvim_set_option_value, "winbar", target_winbar, { win = win })
+    end
+    last_applied[win] = {
+      buf = buf,
+      is_float = false,
+      statusline = rendered,
+      winbar = target_winbar,
+    }
   end
 end
 
@@ -491,7 +520,7 @@ end
 ---Track attached status bar augroups per buffer: { [buf] = { [win] = group_name } }
 local attached_groups = {}
 
----Attach lower status bar to a terminal window
+---Attach lower status bar to a terminal window (with WinClosed & BufWipeout cleanup; zero leaked augroups)
 ---@param buf integer
 ---@param win integer
 function M.attach(buf, win)
@@ -503,26 +532,74 @@ function M.attach(buf, win)
     return
   end
 
+  -- Seed status cache once so repeated renders avoid getcwd()/pathshorten()/pairs(instances)
+  if not term_status_cache[buf] then
+    term_status_cache[buf] = {
+      pid = process.get_terminal_pid(buf),
+      shell = process.detect_shell_type(buf),
+      internal_name = get_internal_name(buf),
+      buf_name = get_buffer_name(buf),
+      cwd = get_terminal_directory(buf),
+      name = get_buffer_display_name(buf),
+    }
+  end
+
   -- Initial fast render and clearing of sticky winbar
   M.update_window(win, buf)
 
-  -- Minimalist event group: ONLY on focus change, ZERO overhead on scroll or typing
+  -- Minimalist event group: ONLY on focus / terminal mode transitions, ZERO overhead on scroll or typing
   local group_name = "TermEnhanceStatusBar_" .. buf .. "_" .. win
   local group = vim.api.nvim_create_augroup(group_name, { clear = true })
   attached_groups[buf] = attached_groups[buf] or {}
   attached_groups[buf][win] = group_name
 
-  vim.api.nvim_create_autocmd({ "BufEnter", "TermEnter", "TermLeave", "ModeChanged" }, {
+  local function on_event()
+    if not require("terminal_enhancement.core.features").is_enabled(buf) then
+      M.detach(buf, win)
+      return
+    end
+    if vim.api.nvim_win_is_valid(win) and vim.api.nvim_buf_is_valid(buf) then
+      M.update_window(win, buf)
+    else
+      M.detach(buf, win)
+    end
+  end
+
+  vim.api.nvim_create_autocmd({ "BufEnter", "TermEnter", "TermLeave" }, {
     group = group,
     buffer = buf,
+    callback = on_event,
+  })
+
+  -- Only react to terminal mode entry/exit (ignore irrelevant n<->v/c transitions)
+  vim.api.nvim_create_autocmd("ModeChanged", {
+    group = group,
+    pattern = { "*:t", "t:*" },
     callback = function()
-      if not require("terminal_enhancement.core.features").is_enabled(buf) then
-        M.detach(buf, win)
-        return
+      if vim.api.nvim_get_current_buf() == buf then
+        on_event()
       end
-      if vim.api.nvim_win_is_valid(win) and vim.api.nvim_buf_is_valid(buf) then
-        M.update_window(win, buf)
-      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("WinClosed", {
+    group = group,
+    pattern = tostring(win),
+    once = true,
+    callback = function()
+      M.detach(buf, win)
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = group,
+    buffer = buf,
+    once = true,
+    callback = function()
+      M.detach(buf, win)
+      term_status_cache[buf] = nil
+      attached_groups[buf] = nil
+      render_cache[buf] = nil
     end,
   })
 end
@@ -535,6 +612,9 @@ function M.detach(buf, win)
   pcall(vim.api.nvim_del_augroup_by_name, group_name)
   if attached_groups[buf] then
     attached_groups[buf][win] = nil
+  end
+  if win then
+    last_applied[win] = nil
   end
   render_cache[buf] = nil
 

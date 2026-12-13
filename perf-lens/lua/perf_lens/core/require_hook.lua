@@ -18,9 +18,12 @@ local function get_basename(path)
   return path:match("[/\\]([^/\\]+)$") or path
 end
 
----Get caller name/file from debug trace using pure Lua
+---Get caller name/file from debug trace using pure Lua (opt-in via config.options.trace_callers)
 ---@return string
 local function get_caller_info()
+  if not (config.options and config.options.trace_callers == true) then
+    return "startup"
+  end
   local info = debug.getinfo(4, "Sl")
   if info and info.short_src then
     local src = info.short_src

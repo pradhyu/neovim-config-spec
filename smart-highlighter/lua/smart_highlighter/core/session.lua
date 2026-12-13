@@ -18,13 +18,23 @@ local head_watcher = nil
 ---@type userdata? UV timer for debounced branch switch
 local switch_debounce_timer = nil
 
+---@type boolean Dirty flag so flush_save() is a zero-I/O no-op when nothing changed
+local is_dirty = false
+
+---@type string? Cached storage directory path
+local cached_storage_dir = nil
+
 ---Get session storage directory path in stdpath("state")
 ---@return string
 local function get_storage_dir()
+  if cached_storage_dir then
+    return cached_storage_dir
+  end
   local base = vim.fn.stdpath("state") .. "/smart-highlighter"
   if vim.fn.isdirectory(base) == 0 then
     vim.fn.mkdir(base, "p")
   end
+  cached_storage_dir = base
   return base
 end
 
@@ -91,10 +101,11 @@ end
 
 ---Get current git branch name via pure Lua file read (zero shell fork overhead: <0.05ms)
 ---@param root? string
+---@param git_dir? string Optional pre-resolved .git dir to avoid redundant fs_stat
 ---@return string? branch_name
-function M.get_git_branch(root)
+function M.get_git_branch(root, git_dir)
   root = root or M.find_project_root()
-  local git_dir = M.resolve_git_dir(root)
+  git_dir = git_dir or M.resolve_git_dir(root)
   if not git_dir then
     return nil
   end
@@ -125,13 +136,14 @@ end
 ---Never tracked by Git, zero working tree dirt, zero checkout conflicts!
 ---@param root string
 ---@param branch? string
+---@param git_dir? string Optional pre-resolved .git dir
 ---@return string? session_path
-function M.get_git_session_file(root, branch)
-  local git_dir = M.resolve_git_dir(root)
+function M.get_git_session_file(root, branch, git_dir)
+  git_dir = git_dir or M.resolve_git_dir(root)
   if not git_dir then
     return nil
   end
-  local b = branch or M.get_git_branch(root) or "default"
+  local b = branch or M.get_git_branch(root, git_dir) or "default"
   local safe_b = sanitize_name(b)
   local store_dir = git_dir .. "/smart-highlighter"
   return vim.fs.normalize(store_dir .. "/" .. safe_b .. ".json")
@@ -164,8 +176,10 @@ end
 ---Get primary session target file according to persistence configuration
 ---@param custom_root? string
 ---@param custom_filename? string
+---@param resolved_branch? string Optional pre-resolved branch
+---@param resolved_git_dir? string Optional pre-resolved .git dir
 ---@return string file_path, string root_dir
-function M.get_target_session_file(custom_root, custom_filename)
+function M.get_target_session_file(custom_root, custom_filename, resolved_branch, resolved_git_dir)
   local root = custom_root or M.find_project_root()
   local p_opts = (config.options and config.options.persistence) or {}
   local mode = (type(p_opts) == "table" and p_opts.mode) or "git"
@@ -175,10 +189,14 @@ function M.get_target_session_file(custom_root, custom_filename)
     return vim.fs.normalize(root .. "/" .. custom_filename), root
   end
 
-  local branch = branch_scoped and M.get_git_branch(root) or nil
+  local git_dir = resolved_git_dir or M.resolve_git_dir(root)
+  local branch = resolved_branch
+  if branch == nil and branch_scoped then
+    branch = M.get_git_branch(root, git_dir)
+  end
 
   if mode == "git" then
-    local git_file = M.get_git_session_file(root, branch)
+    local git_file = M.get_git_session_file(root, branch, git_dir)
     if git_file then
       return git_file, root
     end
@@ -197,14 +215,30 @@ end
 ---Stop active git HEAD watcher and debouncers
 function M.stop_head_watcher()
   if switch_debounce_timer then
-    switch_debounce_timer:stop()
-    switch_debounce_timer:close()
+    if not switch_debounce_timer:is_closing() then
+      switch_debounce_timer:stop()
+      switch_debounce_timer:close()
+    end
     switch_debounce_timer = nil
   end
   if head_watcher then
-    head_watcher:stop()
-    head_watcher:close()
+    if not head_watcher:is_closing() then
+      head_watcher:stop()
+      head_watcher:close()
+    end
     head_watcher = nil
+  end
+end
+
+---Release all libuv handles on Neovim exit
+function M.cleanup()
+  M.stop_head_watcher()
+  if auto_save_timer then
+    if not auto_save_timer:is_closing() then
+      auto_save_timer:stop()
+      auto_save_timer:close()
+    end
+    auto_save_timer = nil
   end
 end
 
@@ -262,7 +296,11 @@ function M.start_head_watcher(root)
   end))
 
   if not ok then
-    -- Non-fatal: if fs_event fails, continue normally without watcher
+    -- Non-fatal: close leaked handle and continue without watcher
+    if head_watcher and not head_watcher:is_closing() then
+      head_watcher:close()
+    end
+    head_watcher = nil
   end
 end
 
@@ -276,26 +314,39 @@ function M.request_auto_save()
     return
   end
 
-  if auto_save_timer then
+  is_dirty = true
+
+  if auto_save_timer and not auto_save_timer:is_closing() then
     auto_save_timer:stop()
   else
     auto_save_timer = vim.uv.new_timer()
   end
 
   auto_save_timer:start(300, 0, vim.schedule_wrap(function()
-    M.save_session(nil, true)
+    if is_dirty then
+      M.save_session(nil, true)
+    end
   end))
 end
 
----Immediately flush pending auto-save
+---Immediately flush pending auto-save (zero-I/O no-op if state is clean)
 function M.flush_save()
-  if auto_save_timer and auto_save_timer:is_active() then
+  if auto_save_timer and not auto_save_timer:is_closing() and auto_save_timer:is_active() then
     auto_save_timer:stop()
+  end
+  if not is_dirty then
+    return
   end
   local p_opts = (config.options and config.options.persistence) or {}
   if type(p_opts) == "table" and p_opts.enabled ~= false and p_opts.auto_persist ~= false then
     M.save_session(nil, true)
   end
+end
+
+---Check whether there are unsaved session changes pending
+---@return boolean
+function M.is_dirty()
+  return is_dirty
 end
 
 ---Toggle auto-persist mode on or off
@@ -382,18 +433,19 @@ end
 ---@return boolean ok, string msg
 function M.save_session(target_file, silent)
   local root = M.find_project_root()
-  local branch = M.get_git_branch(root)
+  local git_dir = M.resolve_git_dir(root)
+  local branch = M.get_git_branch(root, git_dir)
   local p_opts = (config.options and config.options.persistence) or {}
   local mode = (type(p_opts) == "table" and p_opts.mode) or "git"
   local payload = build_payload(root, branch)
-  local encoded = vim.fn.json_encode(payload)
+  local encoded = vim.json.encode(payload)
 
   local files_to_write = {}
 
   if target_file and target_file ~= "" then
     table.insert(files_to_write, vim.fs.normalize(target_file))
   else
-    local primary_file = M.get_target_session_file(root)
+    local primary_file = M.get_target_session_file(root, nil, branch, git_dir)
     table.insert(files_to_write, primary_file)
 
     if mode == "both" then
@@ -427,6 +479,7 @@ function M.save_session(target_file, silent)
     return false, err
   end
 
+  is_dirty = false
   M.current_loaded_root = root
   M.current_loaded_branch = branch
 
@@ -456,7 +509,8 @@ end
 ---@return boolean ok, string msg
 function M.load_session(source_file, silent)
   local root = M.find_project_root()
-  local branch = M.get_git_branch(root)
+  local git_dir = M.resolve_git_dir(root)
+  local branch = M.get_git_branch(root, git_dir)
   local p_opts = (config.options and config.options.persistence) or {}
   local file_to_read = nil
 
@@ -464,7 +518,7 @@ function M.load_session(source_file, silent)
     file_to_read = vim.fs.normalize(source_file)
   else
     -- Priority 1: Configured target session file (.git/smart-highlighter/<branch>.json if mode="git")
-    local primary_file = M.get_target_session_file(root)
+    local primary_file = M.get_target_session_file(root, nil, branch, git_dir)
     if vim.fn.filereadable(primary_file) == 1 then
       file_to_read = primary_file
     end
@@ -532,13 +586,10 @@ function M.load_session(source_file, silent)
     return false, "Empty session file"
   end
 
-  local ok, data = pcall(vim.fn.json_decode, content)
+  local ok, data = pcall(vim.json.decode, content)
   if not ok or type(data) ~= "table" then
     return false, "Corrupted session file"
   end
-
-  -- Clear previous state before restoring
-  engine.clear_all()
 
   local slots_data = data
   local bm_data = {}
@@ -547,43 +598,50 @@ function M.load_session(source_file, silent)
     bm_data = data.bookmarks or {}
   end
 
-  for _, item in ipairs(slots_data) do
-    if item.pattern then
-      engine.add_slot(item.pattern, {
-        id = item.id,
-        is_regex = item.is_regex,
-        whole_word = item.whole_word,
-        case_sensitive = item.case_sensitive,
-        scope = item.scope,
-        name = item.name,
-      })
+  -- Batch restore slots: 1 render total, zero auto-save storm
+  engine.batch(function()
+    engine.clear_all({ skip_save = true })
+    for _, item in ipairs(slots_data) do
+      if item.pattern then
+        engine.add_slot(item.pattern, {
+          id = item.id,
+          is_regex = item.is_regex,
+          whole_word = item.whole_word,
+          case_sensitive = item.case_sensitive,
+          scope = item.scope,
+          name = item.name,
+          skip_save = true,
+        })
+      end
     end
-  end
+  end, { skip_save = true })
 
   local ok_bm, bookmarks_mod = pcall(require, "smart_highlighter.core.bookmarks")
   if ok_bm and bookmarks_mod then
-    bookmarks_mod.clear_all()
-    for _, item in ipairs(bm_data) do
-      local file_path = item.file or item.abs_file or item.path
-      if file_path and item.line then
-        -- If path is relative, resolve it against project root
-        local is_abs = (vim.fn.isabsolutepath(file_path) == 1)
-        if not is_abs then
-          file_path = vim.fs.normalize(root .. "/" .. file_path)
+    bookmarks_mod.batch(function()
+      bookmarks_mod.clear_all({ skip_save = true })
+      for _, item in ipairs(bm_data) do
+        local file_path = item.file or item.abs_file or item.path
+        if file_path and item.line then
+          -- If path is relative, resolve it against project root
+          local is_abs = (vim.fn.isabsolutepath(file_path) == 1)
+          if not is_abs then
+            file_path = vim.fs.normalize(root .. "/" .. file_path)
+          end
+          bookmarks_mod.set_bookmark(
+            file_path,
+            item.line,
+            item.col or 0,
+            item.text or "",
+            item.note or item.text,
+            item.tag
+          )
         end
-        bookmarks_mod.set_bookmark(
-          file_path,
-          item.line,
-          item.col or 0,
-          item.text or "",
-          item.note or item.text,
-          item.tag
-        )
       end
-    end
-    bookmarks_mod.render_all_buffers()
+    end, { skip_save = true })
   end
 
+  is_dirty = false
   M.current_loaded_root = root
   M.current_loaded_branch = branch
   M.start_head_watcher(root)
@@ -623,7 +681,6 @@ function M.check_and_switch_project(new_path)
   M.current_loaded_root = new_root
   M.current_loaded_branch = new_branch
   M.load_session(nil, true)
-  M.start_head_watcher(new_root)
 end
 
 return M

@@ -3,7 +3,12 @@ if vim.g.loaded_buffer_buddy == 1 then
 end
 vim.g.loaded_buffer_buddy = 1
 
-local bb = require("buffer_buddy")
+-- Lazy proxy so commands/keymaps do not eagerly require the full plugin on startup
+local bb = setmetatable({}, {
+  __index = function(_, key)
+    return require("buffer_buddy")[key]
+  end,
+})
 
 -- =============================================================================
 -- User Commands

@@ -248,7 +248,7 @@ function M.capture_terminal_output(term_bufnr, start_line_count, entry_id, opts)
     return
   end
   if not features.enabled(term_bufnr, "clipboard") and hist_opts.copy_output_to_clipboard then
-    opts = vim.tbl_deep_extend("force", opts, { history = { copy_output_to_clipboard = false } })
+    opts = { history = vim.tbl_extend("force", hist_opts, { copy_output_to_clipboard = false }) }
   end
 
   local timeout = hist_opts.capture_timeout or 800

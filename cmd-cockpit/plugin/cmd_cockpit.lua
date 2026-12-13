@@ -3,7 +3,12 @@ if vim.g.loaded_cmd_cockpit == 1 then
 end
 vim.g.loaded_cmd_cockpit = 1
 
-local cp = require("cmd_cockpit")
+-- Lazy proxy so commands/keymaps do not eagerly require the full plugin on startup
+local cp = setmetatable({}, {
+  __index = function(_, key)
+    return require("cmd_cockpit")[key]
+  end,
+})
 
 -- User Commands
 vim.api.nvim_create_user_command("CmdCockpit", function()

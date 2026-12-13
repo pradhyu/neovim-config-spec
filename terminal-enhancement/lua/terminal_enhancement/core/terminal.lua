@@ -39,8 +39,9 @@ function M.get_active_terminals(opts)
   local list = {}
   local seen_bufs = {}
   local is_deep = opts and opts.deep == true
+  local is_fast = (opts and opts.fast == true) and not is_deep
 
-  local process = require("terminal_enhancement.core.process")
+  local process = not is_fast and require("terminal_enhancement.core.process") or nil
 
   -- 1. Add managed instances
   for id, inst in pairs(M.instances) do
@@ -51,15 +52,15 @@ function M.get_active_terminals(opts)
       local is_default = (M.default_target == id or M.default_target == tostring(inst.buf))
       local chan = inst.job_id or vim.bo[inst.buf].channel or vim.b[inst.buf].terminal_job_id or 0
 
-      local shell_type = process.detect_shell_type(inst)
-      local pid = process.get_terminal_pid(inst)
+      local shell_type = is_fast and (inst.shell_type or "bash") or process.detect_shell_type(inst)
+      local pid = is_fast and nil or process.get_terminal_pid(inst)
       local fg_proc = is_deep and process.get_foreground_process(inst) or nil
       local ports = is_deep and process.get_terminal_ports(inst) or {}
       local last_cmd, cmd_type = inst.last_command, "sent"
       if is_deep and not last_cmd then
         last_cmd, cmd_type = process.get_last_command(inst)
       end
-      local cwd = inst.cwd or (is_deep and process.get_terminal_cwd(inst)) or vim.fn.getcwd()
+      local cwd = inst.cwd or (is_deep and process.get_terminal_cwd(inst)) or (not is_fast and vim.fn.getcwd() or nil)
 
       local cmd_title = nil
       if last_cmd and last_cmd ~= "" then
@@ -105,15 +106,15 @@ function M.get_active_terminals(opts)
       local is_default = (M.default_target == id_str or M.default_target == tostring(buf))
       local chan = vim.bo[buf].channel or vim.b[buf].terminal_job_id or 0
 
-      local shell_type = process.detect_shell_type(buf)
-      local pid = process.get_terminal_pid(buf)
+      local shell_type = is_fast and "bash" or process.detect_shell_type(buf)
+      local pid = is_fast and nil or process.get_terminal_pid(buf)
       local fg_proc = is_deep and process.get_foreground_process(buf) or nil
       local ports = is_deep and process.get_terminal_ports(buf) or {}
       local last_cmd, cmd_type = nil, nil
       if is_deep then
         last_cmd, cmd_type = process.get_last_command(buf)
       end
-      local cwd = (is_deep and process.get_terminal_cwd(buf)) or vim.fn.getcwd()
+      local cwd = (is_deep and process.get_terminal_cwd(buf)) or (not is_fast and vim.fn.getcwd() or nil)
 
       local cmd_title = nil
       if last_cmd and last_cmd ~= "" then
@@ -714,7 +715,7 @@ function M.send(id, text)
   end
 
   local payload = text
-  if not raw and text:gsub("\r?\n$", ""):find("\n", 1, true) and not text:match("^\27%[200~") then
+  if text:gsub("\r?\n$", ""):find("\n", 1, true) and not text:match("^\27%[200~") then
     local shell_helper = require("terminal_enhancement.core.shell_helper")
     payload = shell_helper.wrap_bracketed_paste(text)
   end
@@ -747,45 +748,44 @@ function M.send(id, text)
     and (features.enabled(inst.buf, "status_bar") or features.enabled(inst.buf, "track_duration")) then
     local sticky = require("terminal_enhancement.ui.sticky_scroll")
     sticky.record_command(inst.buf, clean_cmd)
-    if inst.win and vim.api.nvim_win_is_valid(inst.win) then
-      sticky.update_window(inst.win, inst.buf)
-    end
 
-    -- Asynchronously monitor execution completion to compute exact command duration
-    -- Skip on Windows where /proc is unavailable (avoids pointless timer polls / subprocess stalls)
+    -- Asynchronously monitor execution completion to compute exact command duration.
+    -- Cancel any previous polling loop for this terminal via monotonic generation token!
     if features.enabled(inst.buf, "track_duration") and vim.fn.has("win32") == 0 and vim.fn.has("win64") == 0 then
-    local max_polls = 240 -- up to ~60s at the backed-off interval
-    local poll_count = 0
-    local root_pid = process.get_terminal_pid(inst)
+      inst._poll_gen = (inst._poll_gen or 0) + 1
+      local my_gen = inst._poll_gen
+      local max_polls = 240 -- up to ~60s at the backed-off interval
+      local poll_count = 0
+      local root_pid = process.get_terminal_pid(inst)
 
-    local function check_completion()
-      poll_count = poll_count + 1
-      if not inst.buf or not vim.api.nvim_buf_is_valid(inst.buf) or poll_count > max_polls then
-        return
+      local function check_completion()
+        if inst._poll_gen ~= my_gen then
+          return
+        end
+        poll_count = poll_count + 1
+        if not inst.buf or not vim.api.nvim_buf_is_valid(inst.buf) or poll_count > max_polls then
+          return
+        end
+
+        local fg = process.get_foreground_process(inst)
+        -- If still executing non-shell child process, continue polling
+        if fg and fg.pid and fg.pid ~= root_pid then
+          -- Back off: fast for short commands, then 250ms for long-running ones (log streams)
+          vim.defer_fn(check_completion, poll_count < 10 and 100 or 250)
+          return
+        end
+
+        -- If finished or idle
+        local elapsed_ms = (uv.hrtime() - start_time) / 1e6
+        local history_mod = require("terminal_enhancement.core.history")
+        local dur_str = history_mod.format_duration(elapsed_ms)
+        inst.last_duration = dur_str
+
+        sticky.record_duration(inst.buf, dur_str)
       end
 
-      local fg = process.get_foreground_process(inst)
-      -- If still executing non-shell child process, continue polling
-      if fg and fg.pid and fg.pid ~= root_pid then
-        -- Back off: fast for short commands, then 250ms for long-running ones (log streams)
-        vim.defer_fn(check_completion, poll_count < 10 and 100 or 250)
-        return
-      end
-
-      -- If finished or idle
-      local elapsed_ms = (uv.hrtime() - start_time) / 1e6
-      local history_mod = require("terminal_enhancement.core.history")
-      local dur_str = history_mod.format_duration(elapsed_ms)
-      inst.last_duration = dur_str
-
-      sticky.record_duration(inst.buf, dur_str)
-      if inst.win and vim.api.nvim_win_is_valid(inst.win) then
-        sticky.update_window(inst.win, inst.buf)
-      end
+      vim.defer_fn(check_completion, 150)
     end
-
-    vim.defer_fn(check_completion, 150)
-  end
   end -- track_duration
 end
 

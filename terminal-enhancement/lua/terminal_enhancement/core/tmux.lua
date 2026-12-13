@@ -189,8 +189,29 @@ function M.list_windows(target_name, session_name)
     "#{window_index}:#{window_name}:#{window_active}:#{window_panes}",
   })
 
-  local ok, out = pcall(vim.fn.system, cmd)
-  if not ok or vim.v.shell_error ~= 0 then
+  local cache_key = tostring(target.name) .. "\0" .. tostring(session_name)
+  M._windows_cache = M._windows_cache or {}
+  local now_ms = (vim.uv or vim.loop).hrtime() / 1e6
+  local cached = M._windows_cache[cache_key]
+  if cached and (now_ms - cached.ts) < 2000 then
+    return cached.data
+  end
+
+  local out, code = "", 1
+  if vim.system then
+    local ok, res = pcall(function()
+      return vim.system(cmd, { text = true, timeout = 2500 }):wait()
+    end)
+    if ok and res then
+      out = res.stdout or ""
+      code = res.code or 1
+    end
+  else
+    local ok, res = pcall(vim.fn.system, cmd)
+    out = ok and res or ""
+    code = ok and vim.v.shell_error or 1
+  end
+  if code ~= 0 then
     return {}
   end
 
@@ -207,10 +228,11 @@ function M.list_windows(target_name, session_name)
     end
   end
 
+  M._windows_cache[cache_key] = { ts = now_ms, data = windows }
   return windows
 end
 
----Capture the visible text from the active pane of a session or window
+---Capture the visible text from the active pane of a session or window (2s TTL cached + 2.5s timeout)
 ---@param target_name string?
 ---@param target_spec string session or session:window
 ---@param num_lines? integer Number of history lines (default 35)
@@ -218,6 +240,14 @@ end
 function M.capture_pane(target_name, target_spec, num_lines)
   local target = M.get_target(target_name)
   num_lines = num_lines or 35
+  local cache_key = string.format("%s\0%s\0%d", tostring(target.name), tostring(target_spec), num_lines)
+  M._pane_cache = M._pane_cache or {}
+  local now_ms = (vim.uv or vim.loop).hrtime() / 1e6
+  local cached = M._pane_cache[cache_key]
+  if cached and (now_ms - cached.ts) < 2000 then
+    return cached.data
+  end
+
   local cmd = build_cmd(target.name, {
     "capture-pane",
     "-p",
@@ -227,8 +257,21 @@ function M.capture_pane(target_name, target_spec, num_lines)
     string.format("-%d", num_lines),
   })
 
-  local ok, out = pcall(vim.fn.system, cmd)
-  if not ok or vim.v.shell_error ~= 0 or not out or out == "" then
+  local out, code = "", 1
+  if vim.system then
+    local ok, res = pcall(function()
+      return vim.system(cmd, { text = true, timeout = 2500 }):wait()
+    end)
+    if ok and res then
+      out = res.stdout or ""
+      code = res.code or 1
+    end
+  else
+    local ok, res = pcall(vim.fn.system, cmd)
+    out = ok and res or ""
+    code = ok and vim.v.shell_error or 1
+  end
+  if code ~= 0 or not out or out == "" then
     return {}
   end
 
@@ -243,6 +286,7 @@ function M.capture_pane(target_name, target_spec, num_lines)
     table.remove(lines)
   end
 
+  M._pane_cache[cache_key] = { ts = now_ms, data = lines }
   return lines
 end
 

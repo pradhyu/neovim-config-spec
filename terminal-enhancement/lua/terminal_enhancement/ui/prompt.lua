@@ -206,7 +206,11 @@ function M.open(opts)
       status = "running",
     })
 
-    autocomplete.refresh_cache()
+    if autocomplete.add_command then
+      autocomplete.add_command(line)
+    else
+      autocomplete.refresh_cache()
+    end
   end
 
   local function close()

@@ -13,7 +13,12 @@ function M.send(text, opts, lang, on_done)
     return false
   end
 
-  vim.fn.system({ "zellij", "action", "write-chars", text })
+  local cmd = { "zellij", "action", "write-chars", text }
+  if vim.system then
+    vim.system(cmd, { timeout = 3000 })
+  else
+    vim.fn.system(cmd)
+  end
 
   local preview = text:gsub("\27%[[0-9;?]*[a-zA-Z]", ""):sub(1, 40):gsub("\n", " ")
   if #text > 40 then preview = preview .. "..." end

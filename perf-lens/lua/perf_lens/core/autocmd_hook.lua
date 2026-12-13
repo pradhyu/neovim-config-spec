@@ -1,5 +1,4 @@
 local profiler = require("perf_lens.core.profiler")
-local config = require("perf_lens.config")
 
 local M = {}
 
@@ -16,25 +15,60 @@ local monitored_events = {
   "LspAttach",
 }
 
-local augroup = nil
+local HIGH_FREQ_EVENTS = {
+  CursorMoved = true,
+  CursorMovedI = true,
+  TextChanged = true,
+  TextChangedI = true,
+}
 
----Attach tracking listeners to critical Neovim events
+local THROTTLE_NS = 150 * 1e6 -- 150ms minimum sampling interval for high-frequency events
+
+local augroup = nil
+local pending = {}
+local last_sample_ns = {}
+
+---Attach tracking listeners to critical Neovim events (coalesced & throttled)
 function M.enable()
   if augroup then
     return
   end
   augroup = vim.api.nvim_create_augroup("PerfLensAutocmdTracker", { clear = true })
+  pending = {}
+  last_sample_ns = {}
 
   for _, event in ipairs(monitored_events) do
+    local is_high_freq = HIGH_FREQ_EVENTS[event] == true
     vim.api.nvim_create_autocmd(event, {
       group = augroup,
       callback = function(args)
+        -- Coalesce: at most one scheduled micro-tick measurement in flight per event
+        if pending[event] then
+          return
+        end
+
         local t0 = profiler.now()
-        -- Schedule a micro-tick check to measure event cycle resolution
+        if is_high_freq then
+          local last = last_sample_ns[event] or 0
+          if (t0 - last) < THROTTLE_NS then
+            return
+          end
+          last_sample_ns[event] = t0
+        end
+
+        pending[event] = true
+        local buf = args and args.buf
         vim.schedule(function()
+          pending[event] = nil
           local delta_ms = profiler.elapsed_ms(t0)
-          local pattern = (args and args.match) or (args and args.file) or ""
-          profiler.record_autocmd(event, pattern, delta_ms)
+          local ft = "*"
+          if buf and vim.api.nvim_buf_is_valid(buf) then
+            local bft = vim.bo[buf].filetype
+            if bft and bft ~= "" then
+              ft = bft
+            end
+          end
+          profiler.record_autocmd(event, ft, delta_ms)
         end)
       end,
     })
@@ -47,6 +81,8 @@ function M.disable()
     vim.api.nvim_del_augroup_by_id(augroup)
     augroup = nil
   end
+  pending = {}
+  last_sample_ns = {}
 end
 
 return M

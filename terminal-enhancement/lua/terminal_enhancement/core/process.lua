@@ -9,7 +9,21 @@ local CACHE_TTL_MS = 1500
 local proc_info_cache = {}
 local proc_tree_cache = {}
 local cwd_cache = {}
+local shell_type_cache = {}
 local ports_cache = { timestamp = 0, data = {} }
+
+local function maybe_prune_cache(tbl, max_entries)
+  local n = 0
+  for _ in pairs(tbl) do
+    n = n + 1
+    if n > max_entries then
+      for k in pairs(tbl) do
+        tbl[k] = nil
+      end
+      return
+    end
+  end
+end
 
 local function get_now_ms()
   return (uv.hrtime() / 1e6)
@@ -131,19 +145,28 @@ function M.detect_shell_type(inst_or_buf)
     cmd_hint = inst_or_buf
   end
 
-  -- 2. Inspect running root process /proc/<pid>/comm or cmdline if pid is available
+  -- 2. Inspect running root process /proc/<pid>/comm or cmdline if pid is available (cached per PID)
   if target_pid and target_pid > 0 then
+    if shell_type_cache[target_pid] then
+      return shell_type_cache[target_pid]
+    end
     local comm = read_file(string.format("/proc/%d/comm", target_pid))
     if comm then
       comm = vim.trim(comm):lower()
+      local found = nil
       if comm:match("pwsh") or comm:match("powershell") then
-        return "powershell"
+        found = "powershell"
       elseif comm:match("zsh") then
-        return "zsh"
+        found = "zsh"
       elseif comm:match("fish") then
-        return "fish"
+        found = "fish"
       elseif comm:match("bash") or comm:match("sh") then
-        return "bash"
+        found = "bash"
+      end
+      if found then
+        maybe_prune_cache(shell_type_cache, 128)
+        shell_type_cache[target_pid] = found
+        return found
       end
     end
 
@@ -474,7 +497,7 @@ function M.get_listening_ports(filter_pids)
   local now = get_now_ms()
   local all_ports = {}
 
-  if (now - ports_cache.timestamp) < (CACHE_TTL_MS * 2) and #ports_cache.data > 0 then
+  if ports_cache.timestamp > 0 and (now - ports_cache.timestamp) < (CACHE_TTL_MS * 2) then
     all_ports = ports_cache.data
   else
     local ports = {}

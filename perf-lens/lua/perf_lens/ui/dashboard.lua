@@ -2,9 +2,9 @@ local config = require("perf_lens.config")
 local profiler = require("perf_lens.core.profiler")
 local memory = require("perf_lens.core.memory")
 local plugin_manager = require("perf_lens.core.plugin_manager")
-local startup_analyzer = require("perf_lens.analyzers/startup")
-local runtime_analyzer = require("perf_lens.analyzers/runtime")
-local advisor_engine = require("perf_lens.advisor/engine")
+local startup_analyzer = require("perf_lens.analyzers.startup")
+local runtime_analyzer = require("perf_lens.analyzers.runtime")
+local advisor_engine = require("perf_lens.advisor.engine")
 local waterfall = require("perf_lens.ui.waterfall")
 
 local M = {}
@@ -201,23 +201,28 @@ local function render_content()
   -- Clear previous highlights
   vim.api.nvim_buf_clear_namespace(active_buf, ns_id, 0, -1)
 
-  -- Apply syntax decoration
+  -- Apply syntax decoration via extmarks
   for i, line in ipairs(lines) do
     local line_idx = i - 1
+    local hl_group = nil
     if line:match("^  ⚡") or line:match("^  🔌") or line:match("^  💡") or line:match("^╭───") then
-      vim.api.nvim_buf_add_highlight(active_buf, ns_id, "Title", line_idx, 0, -1)
+      hl_group = "Title"
     elseif line:match("^  ⏱️") or line:match("^  🔄") then
-      vim.api.nvim_buf_add_highlight(active_buf, ns_id, "Special", line_idx, 0, -1)
+      hl_group = "Special"
     elseif line:match("%[CRITICAL%]") or line:match("🔴") or line:match("🐌") then
-      vim.api.nvim_buf_add_highlight(active_buf, ns_id, "DiagnosticError", line_idx, 0, -1)
+      hl_group = "DiagnosticError"
     elseif line:match("%[WARN%]") or line:match("🟡") or line:match("⚠️") then
-      vim.api.nvim_buf_add_highlight(active_buf, ns_id, "DiagnosticWarn", line_idx, 0, -1)
+      hl_group = "DiagnosticWarn"
     elseif line:match("✓") or line:match("%[x%] ACTIVE") or line:match("🟢") or line:match("⚡ Ultra Fast") then
-      vim.api.nvim_buf_add_highlight(active_buf, ns_id, "DiagnosticOk", line_idx, 0, -1)
-    elseif line:match("%[ %] DISABLED") then
-      vim.api.nvim_buf_add_highlight(active_buf, ns_id, "Comment", line_idx, 0, -1)
-    elseif line:match("^  %[") then
-      vim.api.nvim_buf_add_highlight(active_buf, ns_id, "Comment", line_idx, 0, -1)
+      hl_group = "DiagnosticOk"
+    elseif line:match("%[ %] DISABLED") or line:match("^  %[") then
+      hl_group = "Comment"
+    end
+    if hl_group and #line > 0 then
+      vim.api.nvim_buf_set_extmark(active_buf, ns_id, line_idx, 0, {
+        end_col = #line,
+        hl_group = hl_group,
+      })
     end
   end
 end
@@ -327,6 +332,23 @@ function M.toggle(initial_view)
 
   active_win = vim.api.nvim_open_win(active_buf, true, win_opts)
   vim.api.nvim_set_option_value("cursorline", true, { win = active_win })
+
+  -- Clean up module state if window/buffer is closed externally (:q, <C-w>c)
+  local win_id = active_win
+  local buf_id = active_buf
+  vim.api.nvim_create_autocmd({ "BufWipeout", "WinClosed" }, {
+    buffer = buf_id,
+    once = true,
+    callback = function()
+      if active_win == win_id then
+        active_win = nil
+      end
+      if active_buf == buf_id then
+        active_buf = nil
+      end
+      line_plugin_map = {}
+    end,
+  })
 
   setup_keymaps()
   render_content()

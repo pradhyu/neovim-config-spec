@@ -16,7 +16,7 @@ function M.setup(user_opts)
   config.setup(user_opts)
   engine.init()
 
-  -- Auto filetype presets if enabled
+  -- Auto filetype presets if enabled (scoped to the matching buffer; no global pollution or disk save)
   if config.options.presets.enabled and config.options.presets.auto_by_filetype then
     local group = vim.api.nvim_create_augroup("SmartHighlighterAutoPresets", { clear = true })
     vim.api.nvim_create_autocmd("FileType", {
@@ -25,37 +25,100 @@ function M.setup(user_opts)
         local ft = vim.bo[args.buf].filetype
         local preset_name = config.options.presets.filetype_map[ft]
         if preset_name then
-          presets.load_preset(preset_name, false)
+          presets.load_preset(preset_name, false, {
+            scope = "buffer",
+            target_buf = args.buf,
+            skip_save = true,
+          })
         end
       end,
     })
   end
 
-  -- Reconcile highlights on TextChanged / BufEnter with debouncing
+  -- Reconcile highlights on TextChanged / BufWinEnter with a single reused libuv timer
   local render_group = vim.api.nvim_create_augroup("SmartHighlighterRender", { clear = true })
-  local timer = nil
+  if M._render_timer then
+    pcall(function()
+      M._render_timer:stop()
+      M._render_timer:close()
+    end)
+    M._render_timer = nil
+  end
+  local render_timer = vim.uv.new_timer()
+  M._render_timer = render_timer
+  local dirty_bufs = {}
 
   local function debounced_render(buf)
-    if timer then
-      timer:stop()
-      timer:close()
+    dirty_bufs[buf] = true
+    if not render_timer or render_timer:is_closing() then
+      return
     end
-    timer = vim.loop.new_timer()
-    timer:start(config.options.debounce_ms or 80, 0, vim.schedule_wrap(function()
-      if vim.api.nvim_buf_is_valid(buf) then
-        engine.render_buffer(buf)
-        bookmarks.render_buffer(buf)
+    render_timer:stop()
+    render_timer:start(config.options.debounce_ms or 80, 0, vim.schedule_wrap(function()
+      local pending = dirty_bufs
+      dirty_bufs = {}
+      for b, _ in pairs(pending) do
+        if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_is_loaded(b) then
+          engine.render_buffer(b)
+        end
       end
     end))
   end
 
-  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "BufEnter" }, {
+  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
     group = render_group,
     callback = function(args)
+      if not engine.has_active_slots() then
+        return
+      end
       if not engine.is_buffer_enabled(args.buf) then
         return
       end
       debounced_render(args.buf)
+    end,
+  })
+
+  vim.api.nvim_create_autocmd({ "BufWinEnter", "BufEnter" }, {
+    group = render_group,
+    callback = function(args)
+      local buf = args.buf
+      if engine.needs_render(buf) and engine.is_buffer_enabled(buf) then
+        debounced_render(buf)
+      end
+      if args.event == "BufWinEnter" and bookmarks.has_bookmarks_for_buf(buf) then
+        bookmarks.render_buffer(buf)
+      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("BufReadPost", {
+    group = render_group,
+    callback = function(args)
+      if bookmarks.has_bookmarks_for_buf(args.buf) then
+        bookmarks.render_buffer(args.buf)
+      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd({ "BufWipeout", "BufDelete" }, {
+    group = render_group,
+    callback = function(args)
+      dirty_bufs[args.buf] = nil
+      engine.clear_buf_cache(args.buf)
+      bookmarks.clear_buf_cache(args.buf)
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    group = render_group,
+    callback = function()
+      if M._render_timer and not M._render_timer:is_closing() then
+        pcall(function()
+          M._render_timer:stop()
+          M._render_timer:close()
+        end)
+      end
+      M._render_timer = nil
     end,
   })
 
@@ -95,7 +158,7 @@ function M.setup(user_opts)
       callback = function(args)
         session.flush_save()
         if args.event == "VimLeavePre" then
-          session.stop_head_watcher()
+          session.cleanup()
         end
       end,
     })

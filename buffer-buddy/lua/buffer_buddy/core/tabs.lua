@@ -294,11 +294,15 @@ function M.install_tabline_close_guard()
   end
 end
 
----Integrate workspace tab badges and tab-aware jumping into Snacks.picker.sources.buffers
+---Integrate workspace tab badges and tab-aware jumping into Snacks.picker.sources.buffers (installed once!)
 function M.install_snacks_picker_integration()
+  if M._snacks_installed then
+    return
+  end
   if not rawget(_G, "Snacks") or not Snacks.config or not Snacks.config.picker then
     return
   end
+  M._snacks_installed = true
   Snacks.config.picker.sources = Snacks.config.picker.sources or {}
   Snacks.config.picker.sources.buffers = vim.tbl_deep_extend("force", Snacks.config.picker.sources.buffers or {}, {
     hidden = true,
@@ -377,17 +381,37 @@ function M.install_snacks_picker_integration()
   })
 end
 
----Trigger bufferline / tabline redraw across the editor
+local _tabline_refresh_pending = false
+
+---Trigger bufferline / tabline redraw across the editor (coalesced when interactive)
 function M.refresh_tabline()
-  M.install_tabline_close_guard()
-  M.install_snacks_picker_integration()
-  pcall(function()
-    local ok, ui = pcall(require, "bufferline.ui")
-    if ok and ui and ui.refresh then
-      ui.refresh()
+  if not M._close_guard_installed then
+    M.install_tabline_close_guard()
+    if _G._bb_wrapped_nvim_bufferline then
+      M._close_guard_installed = true
     end
-  end)
-  pcall(vim.cmd, "redrawtabline")
+  end
+  if not M._snacks_installed then
+    M.install_snacks_picker_integration()
+  end
+  local function do_refresh()
+    _tabline_refresh_pending = false
+    pcall(function()
+      local bl_ui = package.loaded["bufferline.ui"]
+      if bl_ui and bl_ui.refresh then
+        bl_ui.refresh()
+      end
+    end)
+    pcall(vim.cmd, "redrawtabline")
+  end
+  if #vim.api.nvim_list_uis() > 0 then
+    if not _tabline_refresh_pending then
+      _tabline_refresh_pending = true
+      vim.schedule(do_refresh)
+    end
+  else
+    do_refresh()
+  end
 end
 
 ---Update tab variable `name` for bufferline / tablines based on custom name or active buffer
@@ -959,13 +983,26 @@ function M.get_all_tabs_info()
   return result
 end
 
----Get compact workspace label for statusline
+---Get compact workspace label for statusline (zero table allocation or sort)
 ---@return string
 function M.get_workspace_label()
   local cur_tab = vim.api.nvim_get_current_tabpage()
   local num = vim.api.nvim_tabpage_get_number(cur_tab)
   local name = M.get_tab_name(cur_tab)
-  local count = #M.get_tab_buffers(cur_tab)
+  local count = 0
+  local tracked = M._tab_buffers[cur_tab]
+  if tracked then
+    for b, _ in pairs(tracked) do
+      if vim.api.nvim_buf_is_valid(b) and not is_ignorable_buffer(b) then
+        count = count + 1
+      end
+    end
+  end
+  for b, _ in pairs(M._global_buffers) do
+    if (not tracked or not tracked[b]) and vim.api.nvim_buf_is_valid(b) and not is_ignorable_buffer(b) then
+      count = count + 1
+    end
+  end
   return string.format("󰓩 %d:%s (%d)", num, name, count)
 end
 
@@ -977,16 +1014,23 @@ end
 function M.setup_autocmds()
   local group = vim.api.nvim_create_augroup("BufferBuddyTabs", { clear = true })
 
-  -- Track buffers as they open in windows and maintain workspace labels
+  -- Track buffers as they open in windows and maintain workspace labels (current tab only; skip redundant redraws)
   vim.api.nvim_create_autocmd({ "BufWinEnter", "BufEnter" }, {
     group = group,
     callback = function(args)
       local buf = args.buf
       if vim.api.nvim_buf_is_valid(buf) and not is_ignorable_buffer(buf) then
         local cur_tab = vim.api.nvim_get_current_tabpage()
-        M.add_buffer_to_tab(buf, cur_tab)
-        M.update_all_tab_names()
-        M.refresh_tabline()
+        local was_tracked = M._tab_buffers[cur_tab] and M._tab_buffers[cur_tab][buf] == true
+        local prev_name = vim.t[cur_tab] and vim.t[cur_tab].name or nil
+        if not was_tracked then
+          M.add_buffer_to_tab(buf, cur_tab)
+        end
+        M.update_tab_name(cur_tab)
+        local new_name = vim.t[cur_tab] and vim.t[cur_tab].name or nil
+        if not was_tracked or new_name ~= prev_name then
+          M.refresh_tabline()
+        end
       end
     end,
   })

@@ -18,9 +18,9 @@ function M.get(buf)
     table.insert(parts, pin_badge)
   end
 
-  local info = inspector.get_info(target_buf)
-  if info.valid and info.tokens > 0 then
-    table.insert(parts, string.format("~%dtk", info.tokens))
+  local tokens = inspector.get_token_estimate(target_buf)
+  if tokens > 0 then
+    table.insert(parts, string.format("~%dtk", tokens))
   end
 
   return table.concat(parts, " ")

@@ -24,6 +24,106 @@ M.slots = {}
 ---@type integer
 M.ns_id = vim.api.nvim_create_namespace("smart_highlighter_ns")
 
+---@type integer Monotonic version incremented on every slot mutation
+M._slots_version = 0
+
+---@type table<integer, boolean> Buffers that currently have extmarks in M.ns_id
+M._marked_bufs = {}
+
+---@type table<integer, integer> Last rendered _slots_version per buffer
+M._rendered_version = {}
+
+---@type table<integer, { tick: integer, version: integer, counts: table<integer, integer> }>
+M._count_cache = {}
+
+---@type integer Batch nesting depth to coalesce renders and auto-saves
+M._batch_depth = 0
+M._batch_dirty = false
+M._batch_skip_save = false
+
+local MAX_LINE_BYTES = 10000
+local MAX_FULL_RENDER_LINES = 15000
+local MAX_COUNT_LINES = 25000
+
+---Check whether any enabled highlight slot currently exists
+---@return boolean
+function M.has_active_slots()
+  for _, slot in pairs(M.slots) do
+    if slot.enabled and slot.vim_regex then
+      return true
+    end
+  end
+  return false
+end
+
+---Check whether a buffer needs rendering (either has active slots or stale extmarks)
+---@param buf integer
+---@return boolean
+function M.needs_render(buf)
+  if M.has_active_slots() then
+    return M._rendered_version[buf] ~= M._slots_version
+  end
+  return M._marked_bufs[buf] == true
+end
+
+---Clear per-buffer caches on wipeout/delete
+---@param buf integer
+function M.clear_buf_cache(buf)
+  M._marked_bufs[buf] = nil
+  M._rendered_version[buf] = nil
+  M._count_cache[buf] = nil
+end
+
+---Notify engine that slots changed, respecting batching
+---@param skip_save? boolean
+local function on_slots_mutated(skip_save)
+  M._slots_version = M._slots_version + 1
+  if M._batch_depth > 0 then
+    M._batch_dirty = true
+    if not skip_save then
+      M._batch_skip_save = false
+    end
+    return
+  end
+  M.render_all_buffers()
+  if not skip_save then
+    local session = package.loaded["smart_highlighter.core.session"]
+    if session then
+      session.request_auto_save()
+    end
+  end
+end
+
+---Execute multiple slot mutations with a single render and optional auto-save suppression
+---@param fn fun()
+---@param opts? { skip_save?: boolean }
+function M.batch(fn, opts)
+  opts = opts or {}
+  local is_outer = (M._batch_depth == 0)
+  if is_outer then
+    M._batch_dirty = false
+    M._batch_skip_save = (opts.skip_save == true)
+  end
+  M._batch_depth = M._batch_depth + 1
+  local ok, err = pcall(fn)
+  M._batch_depth = M._batch_depth - 1
+  if is_outer and M._batch_dirty then
+    M._batch_dirty = false
+    local skip = M._batch_skip_save or (opts.skip_save == true)
+    M._batch_skip_save = false
+    M.render_all_buffers()
+    if not skip then
+      local session = package.loaded["smart_highlighter.core.session"]
+      if session then
+        session.request_auto_save()
+      end
+    end
+  end
+  if not ok then
+    error(err)
+  end
+end
+
 ---Initialize engine
 function M.init()
   palette.setup_highlights()
@@ -123,11 +223,7 @@ function M.add_slot(pattern, opts)
   }
 
   M.slots[id] = slot
-  M.render_all_buffers()
-  local session = package.loaded["smart_highlighter.core.session"]
-  if session then
-    session.request_auto_save()
-  end
+  on_slots_mutated(opts.skip_save == true)
   return id
 end
 
@@ -137,11 +233,7 @@ end
 function M.remove_slot(id)
   if M.slots[id] then
     M.slots[id] = nil
-    M.render_all_buffers()
-    local session = package.loaded["smart_highlighter.core.session"]
-    if session then
-      session.request_auto_save()
-    end
+    on_slots_mutated(false)
     return true
   end
   return false
@@ -153,28 +245,33 @@ end
 function M.toggle_slot(id)
   if M.slots[id] then
     M.slots[id].enabled = not M.slots[id].enabled
-    M.render_all_buffers()
-    local session = package.loaded["smart_highlighter.core.session"]
-    if session then
-      session.request_auto_save()
-    end
+    on_slots_mutated(false)
     return M.slots[id].enabled
   end
   return nil
 end
 
 ---Clear all highlight slots
-function M.clear_all()
+---@param opts? { skip_save?: boolean }
+function M.clear_all(opts)
+  opts = opts or {}
+  local had_slots = next(M.slots) ~= nil
   M.slots = {}
-  -- Clear all extmarks across all buffers
-  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+  M._slots_version = M._slots_version + 1
+  M._count_cache = {}
+  -- Only clear buffers that actually had extmarks (or loaded buffers if untracked)
+  for buf, _ in pairs(M._marked_bufs) do
     if vim.api.nvim_buf_is_valid(buf) then
       pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
     end
   end
-  local session = package.loaded["smart_highlighter.core.session"]
-  if session then
-    session.request_auto_save()
+  M._marked_bufs = {}
+  M._rendered_version = {}
+  if had_slots and not opts.skip_save and M._batch_depth == 0 then
+    local session = package.loaded["smart_highlighter.core.session"]
+    if session then
+      session.request_auto_save()
+    end
   end
 end
 
@@ -331,6 +428,25 @@ function M.disable_terminal(buf)
   return M.set_terminal_highlighting(buf, false)
 end
 
+---Collect visible line ranges for a large buffer across all windows showing it
+---@param buf integer
+---@param line_count integer
+---@return { [1]: integer, [2]: integer }[]
+local function get_viewport_ranges(buf, line_count)
+  local ranges = {}
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
+      local top = math.max(0, vim.fn.line("w0", win) - 1 - 200)
+      local bot = math.min(line_count - 1, vim.fn.line("w$", win) - 1 + 200)
+      table.insert(ranges, { top, bot })
+    end
+  end
+  if #ranges == 0 then
+    table.insert(ranges, { 0, math.min(line_count - 1, 500) })
+  end
+  return ranges
+end
+
 ---Render highlights in a single buffer
 ---@param buf integer
 function M.render_buffer(buf)
@@ -338,46 +454,77 @@ function M.render_buffer(buf)
     return
   end
 
+  -- Fast path: collect applicable enabled slots first; avoid copying buffer when empty
+  local active_slots = nil
+  if M.is_buffer_enabled(buf) then
+    for id, slot in pairs(M.slots) do
+      if slot.enabled and slot.vim_regex then
+        local applies = true
+        if slot.scope == "treesitter" and slot.scope_range then
+          if slot.target_buf and slot.target_buf ~= buf then
+            applies = false
+          end
+        elseif (slot.scope == "buffer" or slot.scope == "current") and slot.target_buf and slot.target_buf ~= buf then
+          applies = false
+        end
+        if applies then
+          if not active_slots then
+            active_slots = {}
+          end
+          table.insert(active_slots, { id = id, slot = slot })
+        end
+      end
+    end
+  end
+
+  if not active_slots then
+    if M._marked_bufs[buf] then
+      pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
+      M._marked_bufs[buf] = nil
+    end
+    M._rendered_version[buf] = M._slots_version
+    return
+  end
+
   -- Clear existing highlights in this namespace
   pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
 
-  if not M.is_buffer_enabled(buf) then
-    return
-  end
-
   local line_count = vim.api.nvim_buf_line_count(buf)
   if line_count == 0 then
+    M._marked_bufs[buf] = nil
+    M._rendered_version[buf] = M._slots_version
     return
   end
 
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, line_count, false)
+  local is_huge = line_count > MAX_FULL_RENDER_LINES
+  local viewport_ranges = is_huge and get_viewport_ranges(buf, line_count) or nil
+  local any_marked = false
 
-  for id, slot in pairs(M.slots) do
-    if slot.enabled and slot.vim_regex then
-      -- Check scope bounds
-      local start_line = 0
-      local end_line = line_count - 1
+  for _, entry in ipairs(active_slots) do
+    local id = entry.id
+    local slot = entry.slot
+    local start_line = 0
+    local end_line = line_count - 1
 
-      if slot.scope == "treesitter" and slot.scope_range then
-        if slot.target_buf and slot.target_buf ~= buf then
-          goto continue_slot
-        end
-        start_line = math.max(0, slot.scope_range.start_row)
-        end_line = math.min(line_count - 1, slot.scope_range.end_row)
-      elseif (slot.scope == "buffer" or slot.scope == "current") and slot.target_buf and slot.target_buf ~= buf then
-        -- Skip other buffers
-        goto continue_slot
-      end
+    if slot.scope == "treesitter" and slot.scope_range then
+      start_line = math.max(0, slot.scope_range.start_row)
+      end_line = math.min(line_count - 1, slot.scope_range.end_row)
+    end
 
-      local hl_group = string.format("SmartHighlightSlot%d", slot.color_idx or id)
+    local hl_group = string.format("SmartHighlightSlot%d", slot.color_idx or id)
+    local regex = slot.vim_regex
 
-      for l_idx = start_line, end_line do
-        local line = lines[l_idx + 1]
-        if line and line ~= "" then
+    local scan_ranges = viewport_ranges or { { start_line, end_line } }
+    for _, r in ipairs(scan_ranges) do
+      local r_start = math.max(start_line, r[1])
+      local r_end = math.min(end_line, r[2])
+      for l_idx = r_start, r_end do
+        -- O(1) line length check via buffer byte offset to skip minified/huge lines without copying
+        local line_bytes = vim.api.nvim_buf_get_offset(buf, l_idx + 1) - vim.api.nvim_buf_get_offset(buf, l_idx)
+        if line_bytes > 1 and line_bytes <= MAX_LINE_BYTES then
           local col_offset = 0
-          while col_offset < #line do
-            local sub_str = string.sub(line, col_offset + 1)
-            local s_match, e_match = slot.vim_regex:match_str(sub_str)
+          while true do
+            local s_match, e_match = regex:match_line(buf, l_idx, col_offset)
             if s_match and e_match and s_match < e_match then
               local match_start_col = col_offset + s_match
               local match_end_col = col_offset + e_match
@@ -387,7 +534,7 @@ function M.render_buffer(buf)
                 hl_group = hl_group,
                 priority = 200,
               })
-
+              any_marked = true
               col_offset = match_end_col
             else
               break
@@ -396,15 +543,32 @@ function M.render_buffer(buf)
         end
       end
     end
-    ::continue_slot::
   end
+
+  M._marked_bufs[buf] = any_marked or nil
+  M._rendered_version[buf] = M._slots_version
 end
 
----Render highlights in all loaded buffers
+---Render highlights in all currently visible buffers (hidden buffers reconcile lazily on BufWinEnter)
 function M.render_all_buffers()
-  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf) then
-      M.render_buffer(buf)
+  local seen = {}
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_is_valid(win) then
+      local buf = vim.api.nvim_win_get_buf(win)
+      if not seen[buf] and vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf) then
+        seen[buf] = true
+        M.render_buffer(buf)
+      end
+    end
+  end
+  -- If no slots remain, also clear any hidden buffers that previously had extmarks
+  if not M.has_active_slots() then
+    for buf, _ in pairs(M._marked_bufs) do
+      if not seen[buf] and vim.api.nvim_buf_is_valid(buf) then
+        pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
+        M._marked_bufs[buf] = nil
+        M._rendered_version[buf] = M._slots_version
+      end
     end
   end
 end
@@ -493,6 +657,7 @@ function M.toggle_slot_scope(id, target_scope)
     end
   end
 
+  M._slots_version = M._slots_version + 1
   M.render_all_buffers()
   return slot.scope
 end
@@ -515,13 +680,75 @@ function M.set_default_scope(scope)
   return config.options.buffer_scope
 end
 
----Get occurrence count for a slot
+---Get occurrence count for a slot (cached per buffer changedtick & slot version, zero table allocation)
 ---@param slot_id integer
 ---@param buf? integer
 ---@return integer
 function M.count_matches(slot_id, buf)
-  local matches = M.get_matches(slot_id, buf)
-  return #matches
+  local target_buf = buf or vim.api.nvim_get_current_buf()
+  local slot = M.slots[slot_id]
+  if not slot or not slot.vim_regex or not vim.api.nvim_buf_is_valid(target_buf) or not vim.api.nvim_buf_is_loaded(target_buf) then
+    return 0
+  end
+
+  local tick = vim.api.nvim_buf_get_changedtick(target_buf)
+  local entry = M._count_cache[target_buf]
+  if entry and entry.tick == tick and entry.version == M._slots_version then
+    local cached = entry.counts[slot_id]
+    if cached ~= nil then
+      return cached
+    end
+  else
+    entry = { tick = tick, version = M._slots_version, counts = {} }
+    M._count_cache[target_buf] = entry
+  end
+
+  local line_count = vim.api.nvim_buf_line_count(target_buf)
+  if line_count == 0 then
+    entry.counts[slot_id] = 0
+    return 0
+  end
+
+  local start_line = 0
+  local end_line = line_count - 1
+
+  if slot.scope == "treesitter" and slot.scope_range then
+    if slot.target_buf and slot.target_buf ~= target_buf then
+      entry.counts[slot_id] = 0
+      return 0
+    end
+    start_line = math.max(0, slot.scope_range.start_row)
+    end_line = math.min(line_count - 1, slot.scope_range.end_row)
+  elseif (slot.scope == "buffer" or slot.scope == "current") and slot.target_buf and slot.target_buf ~= target_buf then
+    entry.counts[slot_id] = 0
+    return 0
+  end
+
+  -- Bound synchronous count scan on very large files
+  if (end_line - start_line + 1) > MAX_COUNT_LINES then
+    end_line = start_line + MAX_COUNT_LINES - 1
+  end
+
+  local count = 0
+  local regex = slot.vim_regex
+  for l_idx = start_line, end_line do
+    local line_bytes = vim.api.nvim_buf_get_offset(target_buf, l_idx + 1) - vim.api.nvim_buf_get_offset(target_buf, l_idx)
+    if line_bytes > 1 and line_bytes <= MAX_LINE_BYTES then
+      local col_offset = 0
+      while true do
+        local s_match, e_match = regex:match_line(target_buf, l_idx, col_offset)
+        if s_match and e_match and s_match < e_match then
+          count = count + 1
+          col_offset = col_offset + e_match
+        else
+          break
+        end
+      end
+    end
+  end
+
+  entry.counts[slot_id] = count
+  return count
 end
 
 ---Get all active slots with their match counts

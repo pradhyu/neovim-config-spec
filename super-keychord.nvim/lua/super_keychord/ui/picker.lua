@@ -3,6 +3,28 @@ local config = require("super_keychord.config")
 
 local M = {}
 
+local preview_ns = vim.api.nvim_create_namespace("super_keychord_preview")
+
+local MODE_HL = {
+  n = "DiagnosticInfo",
+  v = "DiagnosticWarn",
+  x = "DiagnosticWarn",
+  i = "DiagnosticOk",
+  t = "DiagnosticError",
+  c = "DiagnosticHint",
+  o = "DiagnosticOk",
+}
+
+local MODE_NAMES = {
+  n = "Normal",
+  v = "Visual / Select",
+  x = "Visual",
+  i = "Insert",
+  t = "Terminal",
+  c = "Command-Line",
+  o = "Operator-Pending",
+}
+
 ---Format a human-readable display string for vim.ui.select fallback
 ---@param entry KeychordEntry
 ---@return string
@@ -46,15 +68,7 @@ local function open_snacks_picker(list, opts)
     items = items,
     format = function(item)
       local e = item.entry
-      local mode_hl = ({
-        n = "DiagnosticInfo",
-        v = "DiagnosticWarn",
-        x = "DiagnosticWarn",
-        i = "DiagnosticOk",
-        t = "DiagnosticError",
-        c = "DiagnosticHint",
-        o = "DiagnosticOk",
-      })[e.mode] or "Comment"
+      local mode_hl = MODE_HL[e.mode] or "Comment"
 
       local mode_str = string.format(" [%s] ", e.mode:upper())
       local chord_str = string.format("%-18s", e.display_lhs)
@@ -135,17 +149,9 @@ local function open_telescope_picker(list, opts)
   local previewers = require("telescope.previewers")
   local chord_previewer = previewers.new_buffer_previewer({
     title = "Keychord Details",
-    define_preview = function(self, entry, status)
+    define_preview = function(self, entry)
       local e = entry.value
-      local mode_name = ({
-        n = "Normal",
-        v = "Visual / Select",
-        x = "Visual",
-        i = "Insert",
-        t = "Terminal",
-        c = "Command-Line",
-        o = "Operator-Pending",
-      })[e.mode] or string.format("Mode '%s'", e.mode)
+      local mode_name = MODE_NAMES[e.mode] or string.format("Mode '%s'", e.mode)
 
       local scope_str = e.buffer and string.format("Buffer-Local (buf #%d)", e.buffer) or "Global"
       local desc_str = e.desc ~= "" and e.desc or "[No human description provided]"
@@ -182,11 +188,17 @@ local function open_telescope_picker(list, opts)
       vim.api.nvim_buf_set_lines(self.state.bufnr, 0, -1, false, lines)
       vim.bo[self.state.bufnr].modifiable = false
 
-      vim.api.nvim_buf_clear_namespace(self.state.bufnr, -1, 0, -1)
-      vim.api.nvim_buf_add_highlight(self.state.bufnr, -1, "Title", 0, 2, -1)
-      vim.api.nvim_buf_add_highlight(self.state.bufnr, -1, "Title", 7, 2, -1)
-      vim.api.nvim_buf_add_highlight(self.state.bufnr, -1, "Title", 12, 2, -1)
-      vim.api.nvim_buf_add_highlight(self.state.bufnr, -1, "Comment", 19, 2, -1)
+      vim.api.nvim_buf_clear_namespace(self.state.bufnr, preview_ns, 0, -1)
+      local hl_lines = { { 0, "Title" }, { 8, "Title" }, { 13, "Title" }, { 20, "Comment" } }
+      for _, h in ipairs(hl_lines) do
+        local ln = lines[h[1] + 1]
+        if ln and #ln > 2 then
+          vim.api.nvim_buf_set_extmark(self.state.bufnr, preview_ns, h[1], 2, {
+            end_col = #ln,
+            hl_group = h[2],
+          })
+        end
+      end
     end,
   })
 

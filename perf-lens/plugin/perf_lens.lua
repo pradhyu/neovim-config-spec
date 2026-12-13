@@ -1,8 +1,19 @@
--- Automatic command registration for perf_lens.nvim
-local perf_lens = require("perf_lens")
-local plugin_manager = require("perf_lens.core.plugin_manager")
+-- Automatic command registration for perf_lens.nvim (lazy-loaded on first use)
+if vim.g.loaded_perf_lens == 1 then
+  return
+end
+vim.g.loaded_perf_lens = 1
+
+local function get_perf_lens()
+  return require("perf_lens")
+end
+
+local function get_plugin_manager()
+  return require("perf_lens.core.plugin_manager")
+end
 
 vim.api.nvim_create_user_command("PerfLens", function(opts)
+  local perf_lens = get_perf_lens()
   local fargs = opts.fargs or {}
   local cmd = fargs[1] and fargs[1]:lower() or "dashboard"
 
@@ -18,7 +29,7 @@ vim.api.nvim_create_user_command("PerfLens", function(opts)
       vim.notify("[PerfLens] Usage: :PerfLens disable <plugin_name>", vim.log.levels.WARN)
       return
     end
-    local _, msg = plugin_manager.disable_plugin(plug_name, true)
+    local _, msg = get_plugin_manager().disable_plugin(plug_name, true)
     vim.notify(string.format("[PerfLens] %s", msg), vim.log.levels.INFO)
   elseif cmd == "enable" then
     local plug_name = fargs[2]
@@ -26,7 +37,7 @@ vim.api.nvim_create_user_command("PerfLens", function(opts)
       vim.notify("[PerfLens] Usage: :PerfLens enable <plugin_name>", vim.log.levels.WARN)
       return
     end
-    local _, msg = plugin_manager.enable_plugin(plug_name, true)
+    local _, msg = get_plugin_manager().enable_plugin(plug_name, true)
     vim.notify(string.format("[PerfLens] %s", msg), vim.log.levels.INFO)
   elseif cmd == "gc" or cmd == "memory" then
     local res = perf_lens.run_gc()
@@ -60,7 +71,7 @@ end, {
       if subcmd == "disable" or subcmd == "enable" then
         local input = args[3] or ""
         local matches = {}
-        for _, plug in ipairs(plugin_manager.list_plugins()) do
+        for _, plug in ipairs(get_plugin_manager().list_plugins()) do
           if vim.startswith(plug.name, input) then
             table.insert(matches, plug.name)
           end

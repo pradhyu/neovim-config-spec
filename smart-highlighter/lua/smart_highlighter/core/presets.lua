@@ -59,26 +59,34 @@ M.PRESETS = {
 ---Load a specific preset by name
 ---@param name string
 ---@param clear_existing? boolean
+---@param opts? { scope?: "global"|"buffer", target_buf?: integer, skip_save?: boolean }
 ---@return boolean, string
-function M.load_preset(name, clear_existing)
+function M.load_preset(name, clear_existing, opts)
   local preset = M.PRESETS[name:lower()]
   if not preset then
     return false, string.format("Unknown preset '%s'", name)
   end
 
-  if clear_existing ~= false then
-    engine.clear_all()
-  end
+  opts = opts or {}
+  local slot_scope = opts.scope or "global"
 
-  for _, item in ipairs(preset.patterns) do
-    engine.add_slot(item.pattern, {
-      id = item.slot,
-      is_regex = item.is_regex or false,
-      whole_word = false,
-      name = item.name or item.pattern,
-      scope = "global",
-    })
-  end
+  engine.batch(function()
+    if clear_existing ~= false then
+      engine.clear_all({ skip_save = true })
+    end
+
+    for _, item in ipairs(preset.patterns) do
+      engine.add_slot(item.pattern, {
+        id = item.slot,
+        is_regex = item.is_regex or false,
+        whole_word = false,
+        name = item.name or item.pattern,
+        scope = slot_scope,
+        target_buf = opts.target_buf,
+        skip_save = opts.skip_save,
+      })
+    end
+  end, { skip_save = opts.skip_save })
 
   return true, string.format("Loaded preset '%s' (%d patterns)", preset.name, #preset.patterns)
 end

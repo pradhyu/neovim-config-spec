@@ -14,7 +14,7 @@ end
 ---@param entry_id? integer
 ---@return boolean success
 function M.send(text, opts, lang, on_done, entry_id)
-  local active = terminal.get_active_terminals()
+  local active = terminal.get_active_terminals({ fast = true })
 
   local function do_send(target_id)
     local inst = terminal.instances[target_id]

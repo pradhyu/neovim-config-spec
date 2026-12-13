@@ -72,16 +72,27 @@ function M.record_module(modname, duration_ms, caller, depth)
   }
 end
 
----Record an autocommand execution duration
+local MAX_AUTOCMD_KEYS = 100
+local autocmd_key_count = 0
+
+---Record an autocommand execution duration (bounded key cardinality)
 ---@param event string
 ---@param pattern string
 ---@param duration_ms number
 function M.record_autocmd(event, pattern, duration_ms)
-  local key = string.format("%s (%s)", event, pattern ~= "" and pattern or "*")
+  local label = (pattern and pattern ~= "") and pattern or "*"
+  local key = string.format("%s (%s)", event, label)
   local stat = M.state.autocmd_stats[key]
   if not stat then
-    stat = { count = 0, total_ms = 0, max_ms = 0, last_ms = 0 }
-    M.state.autocmd_stats[key] = stat
+    if autocmd_key_count >= MAX_AUTOCMD_KEYS then
+      key = string.format("%s (*)", event)
+      stat = M.state.autocmd_stats[key]
+    end
+    if not stat then
+      stat = { count = 0, total_ms = 0, max_ms = 0, last_ms = 0 }
+      M.state.autocmd_stats[key] = stat
+      autocmd_key_count = autocmd_key_count + 1
+    end
   end
   stat.count = stat.count + 1
   stat.total_ms = stat.total_ms + duration_ms

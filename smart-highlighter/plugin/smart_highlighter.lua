@@ -3,7 +3,16 @@ if vim.g.loaded_smart_highlighter == 1 then
 end
 vim.g.loaded_smart_highlighter = 1
 
-local sh = require("smart_highlighter")
+local function get_sh()
+  return require("smart_highlighter")
+end
+
+-- Lazy proxy so commands/keymaps do not eagerly require the full plugin on startup
+local sh = setmetatable({}, {
+  __index = function(_, key)
+    return get_sh()[key]
+  end,
+})
 
 -- Commands
 vim.api.nvim_create_user_command("SmartHighlightToggle", function(opts)
@@ -382,7 +391,7 @@ if config.options.default_keymaps then
   -- Option (Alt) Key Shortcuts (Zero-leader rapid access)
   if config.options.alt_keymaps ~= false then
     bind({ "n", "v" }, km.alt_toggle_bookmark or "<M-b>", function() sh.toggle_bookmark() end, "SmartBookmark: Add / Edit Bookmark (Alt-b)")
-    bind({ "n", "v" }, km.alt_quick_bookmark or "<M-B>", function() sh.quick_bookmark() end, "SmartBookmark: Quick Add Bookmark (Alt-B)")
+    bind({ "n", "v" }, km.alt_quick_bookmark or "<M-B>", function() sh.quick_add_bookmark() end, "SmartBookmark: Quick Add Bookmark (Alt-B)")
     bind({ "n", "v" }, km.alt_toggle_highlight or "<M-h>", function() sh.toggle() end, "SmartHighlight: Toggle Highlight (Alt-h)")
     bind("n", km.alt_open_hud or "<M-m>", function() sh.open_hud() end, "SmartHighlight: Open HUD Manager (Alt-m)")
   end

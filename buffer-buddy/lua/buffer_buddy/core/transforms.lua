@@ -52,6 +52,8 @@ function M.trim_whitespace(buf, range)
   return modified
 end
 
+local _jq_available = nil
+
 ---Format / Prettify JSON buffer or selection
 ---@param buf? integer
 ---@param range? table
@@ -66,24 +68,39 @@ function M.json_format(buf, range, indent)
     return false, "Buffer is empty"
   end
 
-  local ok, decoded = pcall(vim.fn.json_decode, text)
+  local ok, decoded = pcall(vim.json.decode, text)
   if not ok or decoded == nil then
     return false, "Invalid JSON: unable to parse"
   end
 
-  -- Pretty print JSON using jq if available, otherwise native vim.json
-  if vim.fn.executable("jq") == 1 then
-    local jq_out = vim.fn.system({ "jq", string.format(". --indent %d", indent or 2) }, text)
-    if vim.v.shell_error == 0 and jq_out and jq_out ~= "" then
-      local formatted_lines = vim.split(vim.trim(jq_out), "\n")
+  -- Pretty print JSON using jq if available (cached availability + fixed argv), otherwise native vim.json
+  if _jq_available == nil then
+    _jq_available = (vim.fn.executable("jq") == 1)
+  end
+  if _jq_available then
+    local jq_out, jq_code = "", 1
+    if vim.system then
+      local ok_j, res = pcall(function()
+        return vim.system({ "jq", "--indent", tostring(indent or 2), "." }, { stdin = text, text = true, timeout = 3000 }):wait()
+      end)
+      if ok_j and res then
+        jq_out = res.stdout or ""
+        jq_code = res.code or 1
+      end
+    else
+      jq_out = vim.fn.system({ "jq", "--indent", tostring(indent or 2), "." }, text)
+      jq_code = vim.v.shell_error
+    end
+    if jq_code == 0 and jq_out and jq_out ~= "" then
+      local formatted_lines = vim.split(vim.trim(jq_out), "\n", { plain = true })
       set_lines(target_buf, s_line, e_line, formatted_lines)
       vim.notify("[BufferBuddy] ✨ Formatted JSON with jq", vim.log.levels.INFO)
       return true, "Formatted JSON"
     end
   end
 
-  local encoded = vim.fn.json_encode(decoded)
-  local formatted_lines = vim.split(encoded, "\n")
+  local encoded = vim.json.encode(decoded)
+  local formatted_lines = vim.split(encoded, "\n", { plain = true })
   set_lines(target_buf, s_line, e_line, formatted_lines)
   vim.notify("[BufferBuddy] ✨ Formatted JSON", vim.log.levels.INFO)
   return true, "Formatted JSON"
@@ -98,12 +115,12 @@ function M.json_minify(buf, range)
   local lines, s_line, e_line = get_lines(target_buf, range)
   local text = table.concat(lines, "\n")
 
-  local ok, decoded = pcall(vim.fn.json_decode, text)
+  local ok, decoded = pcall(vim.json.decode, text)
   if not ok or decoded == nil then
     return false, "Invalid JSON: unable to parse"
   end
 
-  local minified = vim.fn.json_encode(decoded)
+  local minified = vim.json.encode(decoded)
   set_lines(target_buf, s_line, e_line, { minified })
   vim.notify("[BufferBuddy] 🗜️ Minified JSON", vim.log.levels.INFO)
   return true, "Minified JSON"

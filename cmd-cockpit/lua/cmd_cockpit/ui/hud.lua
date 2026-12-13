@@ -5,9 +5,17 @@ local remap_modal = require("cmd_cockpit.ui.remap_modal")
 
 local M = {}
 
+local hud_ns = vim.api.nvim_create_namespace("cmd_cockpit_hud")
+local active_win = nil
+
 ---Open the main Command & Keymap Cockpit Hub
 ---@param initial_tab? integer (1 = Frequent Commands, 2 = Keymaps, 3 = Overrides)
 function M.open(initial_tab)
+  if active_win and vim.api.nvim_win_is_valid(active_win) then
+    pcall(vim.api.nvim_win_close, active_win, true)
+    active_win = nil
+  end
+
   local active_tab = initial_tab or 1
   local mode_filter = "n"
   local search_query = ""
@@ -37,6 +45,7 @@ function M.open(initial_tab)
     title = " 🚀 Neovim Command Cockpit & Keymap Hub ",
     title_pos = "center",
   })
+  active_win = win
 
   local current_items = {}
 
@@ -65,6 +74,7 @@ function M.open(initial_tab)
         table.insert(lines, "   KEY  PIN  USES  COMMAND                                  LAST RUN")
         table.insert(lines, "   " .. string.rep("─", width - 6))
 
+        local now = os.time()
         for idx, rec in ipairs(top_cmds) do
           local pin_icon = rec.pinned and "📌" or "  "
           local num_badge = (idx <= 9) and string.format("[%d]", idx) or string.format("#%-2d", idx)
@@ -73,7 +83,7 @@ function M.open(initial_tab)
             cmd_str = cmd_str:sub(1, 37) .. "..."
           end
 
-          local delta_min = math.floor((os.time() - rec.last_used) / 60)
+          local delta_min = math.floor((now - rec.last_used) / 60)
           local time_str = (delta_min < 60) and (delta_min .. "m ago") or (math.floor(delta_min / 60) .. "h ago")
 
           local line = string.format("  %-4s %s  %-5d %-40s %s", num_badge, pin_icon, rec.count, cmd_str, time_str)
@@ -150,13 +160,21 @@ function M.open(initial_tab)
     vim.bo[buf].modifiable = false
 
     -- Syntax highlights
-    vim.api.nvim_buf_clear_namespace(buf, -1, 0, -1)
-    vim.api.nvim_buf_add_highlight(buf, -1, "Title", 0, 0, -1)
+    vim.api.nvim_buf_clear_namespace(buf, hud_ns, 0, -1)
+    if lines[1] then
+      vim.api.nvim_buf_set_extmark(buf, hud_ns, 0, 0, {
+        end_col = #lines[1],
+        hl_group = "Title",
+      })
+    end
   end
 
   local function close()
     if vim.api.nvim_win_is_valid(win) then
       vim.api.nvim_win_close(win, true)
+    end
+    if active_win == win then
+      active_win = nil
     end
   end
 

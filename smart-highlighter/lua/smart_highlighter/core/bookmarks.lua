@@ -25,7 +25,82 @@ M.ns_id = vim.api.nvim_create_namespace("smart_highlighter_bookmarks_ns")
 ---@type string? Active filter tag or nil for all
 M.active_filter = nil
 
+---@type table<integer, boolean> Buffers that currently have bookmark extmarks
+M._marked_bufs = {}
+
+---@type integer Batch nesting depth to coalesce renders and auto-saves
+M._batch_depth = 0
+M._batch_dirty = false
+M._batch_skip_save = false
+
 local next_id = 1
+
+---Check whether a buffer has any bookmarks (O(1) fast path when no bookmarks exist)
+---@param buf integer
+---@return boolean
+function M.has_bookmarks_for_buf(buf)
+  if next(M.by_file) == nil then
+    return M._marked_bufs[buf] == true
+  end
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return false
+  end
+  local buf_file = vim.api.nvim_buf_get_name(buf)
+  if buf_file == "" then
+    return M._marked_bufs[buf] == true
+  end
+  local list = M.by_file[vim.fs.normalize(buf_file)]
+  return (list ~= nil and #list > 0) or (M._marked_bufs[buf] == true)
+end
+
+---Clear per-buffer bookmark tracking cache
+---@param buf integer
+function M.clear_buf_cache(buf)
+  M._marked_bufs[buf] = nil
+end
+
+---Render bookmarks only in loaded buffers matching norm_file
+---@param norm_file string
+local function render_file_buffers(norm_file)
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf) then
+      local name = vim.api.nvim_buf_get_name(buf)
+      if name ~= "" and vim.fs.normalize(name) == norm_file then
+        M.render_buffer(buf)
+      end
+    end
+  end
+end
+
+---Execute multiple bookmark mutations with a single render and optional auto-save suppression
+---@param fn fun()
+---@param opts? { skip_save?: boolean }
+function M.batch(fn, opts)
+  opts = opts or {}
+  local is_outer = (M._batch_depth == 0)
+  if is_outer then
+    M._batch_dirty = false
+    M._batch_skip_save = (opts.skip_save == true)
+  end
+  M._batch_depth = M._batch_depth + 1
+  local ok, err = pcall(fn)
+  M._batch_depth = M._batch_depth - 1
+  if is_outer and M._batch_dirty then
+    M._batch_dirty = false
+    local skip = M._batch_skip_save or (opts.skip_save == true)
+    M._batch_skip_save = false
+    M.render_all_buffers()
+    if not skip then
+      local session = package.loaded["smart_highlighter.core.session"]
+      if session then
+        session.request_auto_save()
+      end
+    end
+  end
+  if not ok then
+    error(err)
+  end
+end
 
 M.TAG_ORDER = { "TODO", "FIXME", "WARN", "NOTE", "HACK", "GENERAL" }
 
@@ -238,22 +313,43 @@ function M.render_buffer(buf)
     return
   end
 
-  pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
-
   local bm_opts = (config.options and config.options.bookmarks) or {}
   if bm_opts.enabled == false then
+    if M._marked_bufs[buf] then
+      pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
+      M._marked_bufs[buf] = nil
+    end
+    return
+  end
+
+  if next(M.by_file) == nil then
+    if M._marked_bufs[buf] then
+      pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
+      M._marked_bufs[buf] = nil
+    end
     return
   end
 
   local buf_file = vim.api.nvim_buf_get_name(buf)
   if buf_file == "" then
+    if M._marked_bufs[buf] then
+      pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
+      M._marked_bufs[buf] = nil
+    end
     return
   end
   local norm_file = normalize_path(buf_file)
   local file_bms = M.by_file[norm_file]
   if not file_bms or #file_bms == 0 then
+    if M._marked_bufs[buf] then
+      pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
+      M._marked_bufs[buf] = nil
+    end
     return
   end
+
+  pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
+  local any_marked = false
 
   local line_count = vim.api.nvim_buf_line_count(buf)
   local p_opts = (config.options and config.options.persistence) or {}
@@ -339,8 +435,11 @@ function M.render_buffer(buf)
       end
 
       pcall(vim.api.nvim_buf_set_extmark, buf, M.ns_id, row, 0, extmark_opts)
+      any_marked = true
     end
   end
+
+  M._marked_bufs[buf] = any_marked or nil
 
   if lines_adjusted then
     local session = package.loaded["smart_highlighter.core.session"]
@@ -378,10 +477,14 @@ function M.set_bookmark(file, line, col, text, note, explicit_tag)
     existing.note = effective_note
     existing.tag = detected_tag
     existing.col = col
-    M.render_all_buffers()
-    local session = package.loaded["smart_highlighter.core.session"]
-    if session then
-      session.request_auto_save()
+    if M._batch_depth > 0 then
+      M._batch_dirty = true
+    else
+      render_file_buffers(norm_file)
+      local session = package.loaded["smart_highlighter.core.session"]
+      if session then
+        session.request_auto_save()
+      end
     end
     return existing
   end
@@ -400,10 +503,14 @@ function M.set_bookmark(file, line, col, text, note, explicit_tag)
 
   table.insert(M.bookmarks, bm)
   add_to_by_file(bm)
-  M.render_all_buffers()
-  local session = package.loaded["smart_highlighter.core.session"]
-  if session then
-    session.request_auto_save()
+  if M._batch_depth > 0 then
+    M._batch_dirty = true
+  else
+    render_file_buffers(norm_file)
+    local session = package.loaded["smart_highlighter.core.session"]
+    if session then
+      session.request_auto_save()
+    end
   end
   return bm
 end
@@ -419,9 +526,13 @@ function M.remove_bookmark(id_or_file, line)
     if idx and bm then
       table.remove(M.bookmarks, idx)
       remove_from_by_file(bm)
-      M.render_all_buffers()
-      if session then
-        session.request_auto_save()
+      if M._batch_depth > 0 then
+        M._batch_dirty = true
+      else
+        render_file_buffers(normalize_path(bm.file))
+        if session then
+          session.request_auto_save()
+        end
       end
       return true
     end
@@ -432,9 +543,13 @@ function M.remove_bookmark(id_or_file, line)
   if idx and bm then
     table.remove(M.bookmarks, idx)
     remove_from_by_file(bm)
-    M.render_all_buffers()
-    if session then
-      session.request_auto_save()
+    if M._batch_depth > 0 then
+      M._batch_dirty = true
+    else
+      render_file_buffers(normalize_path(bm.file))
+      if session then
+        session.request_auto_save()
+      end
     end
     return true
   end
@@ -442,17 +557,23 @@ function M.remove_bookmark(id_or_file, line)
 end
 
 ---Clear all bookmarks
-function M.clear_all()
+---@param opts? { skip_save?: boolean }
+function M.clear_all(opts)
+  opts = opts or {}
+  local had_bms = #M.bookmarks > 0
   M.bookmarks = {}
   M.by_file = {}
-  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+  for buf, _ in pairs(M._marked_bufs) do
     if vim.api.nvim_buf_is_valid(buf) then
       pcall(vim.api.nvim_buf_clear_namespace, buf, M.ns_id, 0, -1)
     end
   end
-  local session = package.loaded["smart_highlighter.core.session"]
-  if session then
-    session.request_auto_save()
+  M._marked_bufs = {}
+  if had_bms and not opts.skip_save and M._batch_depth == 0 then
+    local session = package.loaded["smart_highlighter.core.session"]
+    if session then
+      session.request_auto_save()
+    end
   end
 end
 
@@ -969,16 +1090,39 @@ function M.open_bottom_pane(scope, tag)
     M.open_bottom_pane(scope, nil)
   end, k_opts)
 
+  local preview_timer = vim.uv.new_timer()
+  local last_preview_row = -1
+
+  local function debounced_preview()
+    if not vim.api.nvim_win_is_valid(qf_win) then
+      return
+    end
+    local row = vim.api.nvim_win_get_cursor(qf_win)[1]
+    if row == last_preview_row then
+      return
+    end
+    last_preview_row = row
+    if preview_timer and not preview_timer:is_closing() then
+      preview_timer:stop()
+      preview_timer:start(50, 0, vim.schedule_wrap(preview_current_item))
+    end
+  end
+
   local augroup = vim.api.nvim_create_augroup(string.format("SmartBookmarkQfPreview_%d", qf_buf), { clear = true })
   vim.api.nvim_create_autocmd({ "CursorMoved" }, {
     group = augroup,
     buffer = qf_buf,
-    callback = preview_current_item,
+    callback = debounced_preview,
   })
   vim.api.nvim_create_autocmd({ "BufWipeout", "BufDelete" }, {
     group = augroup,
     buffer = qf_buf,
     callback = function()
+      if preview_timer and not preview_timer:is_closing() then
+        preview_timer:stop()
+        preview_timer:close()
+      end
+      preview_timer = nil
       pcall(vim.api.nvim_del_augroup_by_id, augroup)
     end,
     once = true,

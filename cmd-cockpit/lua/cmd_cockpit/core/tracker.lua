@@ -9,6 +9,50 @@ local pending_match = nil
 local pending_timer = nil
 local idle_timer = nil
 
+-- Per-(mode, buf) keymap + O(1) prefix cache (invalidated on BufEnter/BufDelete/LspAttach/overrides + TTL)
+local MAP_CACHE_TTL_NS = 3 * 1e9
+local map_cache = {}
+
+---Invalidate cached keymap lookup & prefix tables
+function M.invalidate_cache()
+  map_cache = {}
+end
+
+local function ensure_timers()
+  if not pending_timer or pending_timer:is_closing() then
+    pending_timer = vim.uv.new_timer()
+  end
+  if not idle_timer or idle_timer:is_closing() then
+    idle_timer = vim.uv.new_timer()
+  end
+end
+
+local function stop_timers()
+  if pending_timer and not pending_timer:is_closing() then
+    pcall(pending_timer.stop, pending_timer)
+  end
+  if idle_timer and not idle_timer:is_closing() then
+    pcall(idle_timer.stop, idle_timer)
+  end
+end
+
+local function close_timers()
+  if pending_timer then
+    if not pending_timer:is_closing() then
+      pcall(pending_timer.stop, pending_timer)
+      pcall(pending_timer.close, pending_timer)
+    end
+    pending_timer = nil
+  end
+  if idle_timer then
+    if not idle_timer:is_closing() then
+      pcall(idle_timer.stop, idle_timer)
+      pcall(idle_timer.close, idle_timer)
+    end
+    idle_timer = nil
+  end
+end
+
 ---Import recent command history from Neovim history table
 local function import_recent_history()
   local total = vim.fn.histnr("cmd")
@@ -34,26 +78,43 @@ local function import_recent_history()
   end
 end
 
----Get all active keymaps (both global and buffer-local)
+---Get all active keymaps (both global and buffer-local) with O(1) prefix set, cached per (mode, buf)
 ---@param mode string
----@return table<string, table>, string[]
+---@return table<string, table>, table<string, boolean>
 local function get_active_mappings(mode)
+  local cur_buf = vim.api.nvim_get_current_buf()
+  local leader = vim.g.mapleader or " "
+  local cache_key = mode .. ":" .. tostring(cur_buf)
+  local now = vim.uv.hrtime()
+  local entry = map_cache[cache_key]
+  if entry and entry.leader == leader and (now - entry.ts) < MAP_CACHE_TTL_NS then
+    return entry.map_lookup, entry.prefix_set
+  end
+
   local map_lookup = {}
-  local all_lhs = {}
+  local prefix_set = {}
+
+  local function index_lhs(lhs, map)
+    map_lookup[lhs] = map
+    local len = #lhs
+    if len > 1 then
+      for i = 1, len - 1 do
+        prefix_set[lhs:sub(1, i)] = true
+      end
+    end
+  end
 
   local function add_map(map)
     local lhs = map.lhs
-    if not lhs or lhs == "" then return end
-    
-    map_lookup[lhs] = map
-    table.insert(all_lhs, lhs)
+    if not lhs or lhs == "" then
+      return
+    end
+    index_lhs(lhs, map)
 
     -- Also store leader-normalized version
-    local leader = vim.g.mapleader or " "
     if leader ~= "" and lhs:sub(1, #leader) == leader then
       local norm = "<leader>" .. lhs:sub(#leader + 1)
-      map_lookup[norm] = map
-      table.insert(all_lhs, norm)
+      index_lhs(norm, map)
     end
   end
 
@@ -64,7 +125,6 @@ local function get_active_mappings(mode)
   end
 
   -- 2. Buffer-local mappings
-  local cur_buf = vim.api.nvim_get_current_buf()
   if cur_buf and cur_buf > 0 and vim.api.nvim_buf_is_valid(cur_buf) then
     local buf_maps = vim.api.nvim_buf_get_keymap(cur_buf, mode)
     for _, map in ipairs(buf_maps) do
@@ -72,7 +132,13 @@ local function get_active_mappings(mode)
     end
   end
 
-  return map_lookup, all_lhs
+  map_cache[cache_key] = {
+    ts = now,
+    leader = leader,
+    map_lookup = map_lookup,
+    prefix_set = prefix_set,
+  }
+  return map_lookup, prefix_set
 end
 
 ---Format display label for a keymap
@@ -104,25 +170,27 @@ local function fire_match(match)
   key_buffer = ""
 end
 
-local function cancel_timers()
-  if pending_timer then
-    pcall(function()
-      pending_timer:stop()
-      pending_timer:close()
-    end)
-    pending_timer = nil
-  end
-  if idle_timer then
-    pcall(function()
-      idle_timer:stop()
-      idle_timer:close()
-    end)
-    idle_timer = nil
+local function on_pending_timeout()
+  if pending_match then
+    fire_match(pending_match)
   end
 end
 
+local function on_idle_timeout()
+  key_buffer = ""
+  pending_match = nil
+end
+
+local pending_cb = vim.schedule_wrap(on_pending_timeout)
+local idle_cb = vim.schedule_wrap(on_idle_timeout)
+
 ---Initialize command and keymap tracking
 function M.setup()
+  -- Always clear any previous key hook cleanly
+  pcall(vim.on_key, nil, tracker_ns)
+  stop_timers()
+  M.invalidate_cache()
+
   if not config.options.track_history then
     return
   end
@@ -131,6 +199,14 @@ function M.setup()
   import_recent_history()
 
   local group = vim.api.nvim_create_augroup("CmdCockpitTracker", { clear = true })
+
+  -- Invalidate keymap cache when buffer/LSP mappings may change
+  vim.api.nvim_create_autocmd({ "BufEnter", "BufDelete", "LspAttach" }, {
+    group = group,
+    callback = function()
+      M.invalidate_cache()
+    end,
+  })
 
   -- 1. Capture Ex command on submit via CmdlineLeave
   vim.api.nvim_create_autocmd("CmdlineLeave", {
@@ -154,14 +230,15 @@ function M.setup()
 
   -- 2. Track keybinding shortcuts via vim.on_key with dedicated namespace
   if config.options.track_keymaps then
-    vim.on_key(function(key, typed)
+    ensure_timers()
+    vim.on_key(function(_, typed)
       if not typed or typed == "" then
         return
       end
 
       -- Check for escape / cancel sequences
       if typed == "\27" or typed == "\3" or typed == "\7" then
-        cancel_timers()
+        stop_timers()
         if pending_match then
           fire_match(pending_match)
         end
@@ -169,42 +246,33 @@ function M.setup()
         return
       end
 
-      local mode = vim.fn.mode()
+      local mode = vim.api.nvim_get_mode().mode
+      local first_char = mode:sub(1, 1)
       -- Only track in Normal or Visual mode
-      if not mode:match("^[nvV\22]") and not mode:match("^no") then
-        cancel_timers()
-        key_buffer = ""
+      if first_char ~= "n" and first_char ~= "v" and first_char ~= "V" and first_char ~= "\22" then
+        if key_buffer ~= "" or pending_match then
+          stop_timers()
+          key_buffer = ""
+          pending_match = nil
+        end
         return
       end
 
-      local base_mode = mode:sub(1, 1)
-      if base_mode ~= "n" and base_mode ~= "v" and base_mode ~= "V" then
-        base_mode = "n"
-      end
-
-      local map_lookup, all_lhs = get_active_mappings(base_mode)
+      local base_mode = (first_char == "v" or first_char == "V") and first_char or "n"
+      local map_lookup, prefix_set = get_active_mappings(base_mode)
 
       -- Check if 'typed' by itself is already a full composite key sequence (e.g. from feedkeys/macro)
       if #typed > 1 and map_lookup[typed] then
-        cancel_timers()
+        stop_timers()
         fire_match(map_lookup[typed])
         return
       end
 
       local candidate = key_buffer .. typed
-
-      -- Check if any mappings start with candidate (prefix check)
       local exact_match = map_lookup[candidate]
-      local has_longer_prefix = false
+      local has_longer_prefix = prefix_set[candidate] == true
 
-      for _, lhs in ipairs(all_lhs) do
-        if lhs:sub(1, #candidate) == candidate and #lhs > #candidate then
-          has_longer_prefix = true
-          break
-        end
-      end
-
-      cancel_timers()
+      stop_timers()
 
       if exact_match and not has_longer_prefix then
         -- 1. Exact leaf match: execute immediately!
@@ -215,20 +283,13 @@ function M.setup()
         key_buffer = candidate
 
         local timeout = (vim.o.timeoutlen > 0) and vim.o.timeoutlen or 500
-        pending_timer = vim.loop.new_timer()
-        pending_timer:start(timeout + 50, 0, vim.schedule_wrap(function()
-          if pending_match then
-            fire_match(pending_match)
-          end
-        end))
+        ensure_timers()
+        pending_timer:start(timeout + 50, 0, pending_cb)
       elseif has_longer_prefix then
         -- 3. In the middle of typing a multi-key sequence
         key_buffer = candidate
-        idle_timer = vim.loop.new_timer()
-        idle_timer:start(3500, 0, vim.schedule_wrap(function()
-          key_buffer = ""
-          pending_match = nil
-        end))
+        ensure_timers()
+        idle_timer:start(3500, 0, idle_cb)
       else
         -- 4. No prefix and no match: if we had a pending match, fire it; otherwise reset
         if pending_match then
@@ -239,11 +300,14 @@ function M.setup()
     end, tracker_ns)
   end
 
-  -- Save history on exit
+  -- Save history synchronously & clean up handles on exit
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = group,
     callback = function()
-      stats.save()
+      pcall(vim.on_key, nil, tracker_ns)
+      close_timers()
+      stats.save_sync()
+      stats.cleanup()
     end,
   })
 end

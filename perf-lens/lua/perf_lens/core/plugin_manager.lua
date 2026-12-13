@@ -1,5 +1,12 @@
 local M = {}
 
+local cached_disabled = nil
+
+---Invalidate cached persisted-disabled map
+function M.invalidate_cache()
+  cached_disabled = nil
+end
+
 ---Get the persistent disabled config file path in ~/.config/nvim/lua/plugins/
 ---@return string
 local function get_disabled_filepath()
@@ -7,14 +14,18 @@ local function get_disabled_filepath()
   return config_dir .. "/lua/plugins/perf_disabled.lua"
 end
 
----Read the list of persistently disabled plugins from file
+---Read the list of persistently disabled plugins from file (cached in memory)
 ---@return table<string, boolean>
 function M.get_persisted_disabled()
+  if cached_disabled then
+    return vim.tbl_extend("force", {}, cached_disabled)
+  end
   local path = get_disabled_filepath()
   local disabled = {}
   local file = io.open(path, "r")
   if not file then
-    return disabled
+    cached_disabled = disabled
+    return {}
   end
 
   local content = file:read("*a")
@@ -24,7 +35,8 @@ function M.get_persisted_disabled()
     disabled[name] = true
   end
 
-  return disabled
+  cached_disabled = disabled
+  return vim.tbl_extend("force", {}, disabled)
 end
 
 ---Persist the disabled plugins list to ~/.config/nvim/lua/plugins/perf_disabled.lua
@@ -42,6 +54,7 @@ local function save_persisted_disabled(disabled_map)
   if #list == 0 then
     -- Remove file if no plugins disabled
     os.remove(path)
+    cached_disabled = {}
     return
   end
 
@@ -61,6 +74,7 @@ local function save_persisted_disabled(disabled_map)
   if file then
     file:write(table.concat(lines, "\n"))
     file:close()
+    cached_disabled = vim.tbl_extend("force", {}, disabled_map)
   end
 end
 

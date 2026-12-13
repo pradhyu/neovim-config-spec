@@ -12,6 +12,18 @@ local M = {}
 ---@type table<integer, BufferSnapshot[]>
 M.snapshots = {}
 
+local snap_group = vim.api.nvim_create_augroup("BufferBuddySnapshots", { clear = true })
+vim.api.nvim_create_autocmd("BufWipeout", {
+  group = snap_group,
+  callback = function(args)
+    M.snapshots[args.buf] = nil
+    local insp = package.loaded["buffer_buddy.core.inspector"]
+    if insp and insp.clear_cache then
+      insp.clear_cache(args.buf)
+    end
+  end,
+})
+
 ---Create a new named snapshot checkpoint for a buffer
 ---@param name? string
 ---@param buf? integer
