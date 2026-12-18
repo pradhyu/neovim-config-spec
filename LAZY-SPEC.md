@@ -324,6 +324,17 @@
   * **Commands:** `:SuperHarness [toggle|open|resume|send|send-context|compose|prompt|history|broadcast|tray|review|quickfix|comment|dispatch-comments|sessions|pick|hud|slash|zoom|kill|status|reload]`, `:SuperHarnessReload`
   * **Keymaps:** `<leader>aa` (toggle), `<leader>aA` (toggle float), `<leader>an` (new named session), `<leader>aS` (switch session), `<leader>ah` (HUD), `<leader>ap` (composer), `<leader>as` (send selection/scope), `<leader>af` (send file), `<leader>ad` (diagnostics), `<leader>aD` (git diff), `<leader>at`/`<leader>aT` (context tray), `<leader>al` (prompt library), `<leader>aH` (history), `<leader>ab` (broadcast), `<leader>ar` (review), `<leader>ac`/`<leader>aC` (inline comments), `<leader>a/` (slash commands), `<leader>aR` (resume), `<leader>az` (zoom), `<leader>ax` (kill), `]f`/`[f` (changed files)
 
+* **`super-json.nvim`** (Repo: `pradhyu/super-json.nvim`, Local: `~/git/super-json.nvim`, Lua module: `super_json`):
+  * All-in-one JSON workbench and Markdown-to-JSON engine combining interactive Tree Explorer, live `jq` Query Playground, JSONPath breadcrumb, pure-Lua JSON Schema validation, semantic normalized diff, and live Markdown-table-to-JSON conversion.
+  * **Key Features:**
+    * **Interactive JSON Tree Explorer:** Collapsible sidebar or floating tree with type highlighting, array/object counts, live filtering (`/`), jump-to-source (`o`/`g`), and path yanking (`y`/`Y`).
+    * **Live `jq` Query Playground:** 2-pane floating prompt and live debounced preview powered by `jq` (with pure-Lua path fallback), yank (`<C-y>`), split (`<C-s>`), replace (`<C-r>`), and history (`<C-p>`/`<C-n>`).
+    * **Live JSONPath Breadcrumb & Yanking:** `changedtick`-cached recursive-descent AST parser displaying `$.path.under[0].cursor` in the winbar.
+    * **Markdown → JSON & Live Preview:** Converts Markdown tables + YAML frontmatter defaults/schema (`camelCase` heading names, dot-notation nesting, `[]` array columns, type inference, and ```` ```test ```` blocks) into a live side-by-side JSON split with inline schema validation diagnostics.
+    * **JSON Schema Validator & Semantic Diff:** Validates against local `$schema` or prompted schema files with line-accurate Neovim diagnostics, plus normalized key-sorted diffs against disk or clipboard.
+  * **Commands:** `:SuperJson [hub|tree|jq|md|md_live|format|minify|sort|validate|schema|path|jq_path|diff|diff_clipboard|escape|unescape|inspect|breadcrumb|reload]`, `:SuperJsonReload`
+  * **Keymaps:** `<leader>jh` (hub), `<leader>jt` (tree), `<leader>jq` (jq playground), `<leader>jm` (Markdown → JSON), `<leader>jM` (live Markdown → JSON preview), `<leader>jf` (format), `<leader>jF` (minify), `<leader>js` (sort keys), `<leader>jv`/`<leader>jV` (validate/schema), `<leader>jy`/`<leader>jY` (yank JSONPath / jq path), `<leader>jd`/`<leader>jD` (semantic diff disk/clipboard), `<leader>je`/`<leader>jE` (escape/unescape), `<leader>ji` (inspector HUD), `<leader>jb` (breadcrumb)
+
 ---
 
 ## 3. Core Keymaps & Custom Logic (`lua/config/keymaps.lua`)

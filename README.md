@@ -27,6 +27,11 @@ Instead of maintaining a complex, machine-specific `~/.config/nvim` repository w
 * **[`super-buffer.nvim/SPEC.md`](file:///home/pkshrestha/git/super-buffer.nvim/SPEC.md)** (`pradhyu/super-buffer.nvim`, `~/git/super-buffer.nvim`): Comprehensive buffer companion (`buffer_buddy`) for tab workspaces, hygiene sweeps, breadcrumbs, text transformations, pinning, scratchpads, and snapshots.
 * **[`super-keychord.nvim/SPEC.md`](file:///home/pkshrestha/git/super-keychord.nvim/SPEC.md)** (`pradhyu/super-keychord.nvim`, `~/git/super-keychord.nvim`): Unified keychord discovery picker, command frequency cockpit, global keymap explorer, and interactive runtime remapper (merged `super-keychord` + `cmd-cockpit`).
 * **[`super-harness.nvim/SPEC.md`](file:///home/pkshrestha/git/super-harness.nvim/SPEC.md)** (`~/git/super-harness.nvim`): Universal, agent-agnostic CLI AI harness orchestrator supporting Antigravity, Claude Code, Aider, Goose, Codex, Gemini CLI, OpenCode, and custom CLIs.
+* **[`super-json.nvim/README.md`](https://github.com/pradhyu/super-json.nvim)** (`pradhyu/super-json.nvim`, `~/git/super-json.nvim`): All-in-one JSON workbench (`super_json`) with interactive Tree Explorer, live `jq` Query Playground, JSONPath breadcrumb, pure-Lua JSON Schema validation, semantic diff, and live Markdown-table-to-JSON preview.
+
+### Highlight: `super-json.nvim`
+
+![super-json.nvim JSON Tree Explorer and live JSONPath breadcrumb](images/super-json.png)
 
 ---
 
