@@ -119,7 +119,7 @@
   * In-editor JSON visualizer and data plotter.
   * **Commands:** `:JsonPlot`, `:JsonPlotReload`
 
-* **`nvim-perf-lens.nvim`** (Local repo: `~/git/neovim-config-spec/perf-lens`):
+* **`super-perf.nvim`** (Repo: `pradhyu/super-perf.nvim`, Local: `~/git/super-perf.nvim`, Lua module: `perf_lens`):
   * Performance profiler, frame-drop jitter detector, on-demand plugin manager, and automated optimization advisor.
   * **Commands:** `:PerfLens`, `:PerfLens plugins`, `:PerfLens advisor`, `:PerfLens waterfall`, `:PerfLens disable <plugin>`, `:PerfLens enable <plugin>`, `:PerfLens memory`, `:PerfLens export`
   * **Keymaps:**
@@ -129,7 +129,7 @@
     * `<leader>uw`: Startup Waterfall Timeline View
     * `<leader>um`: Lua Memory and Garbage Collection
 
-* **`terminal-enhancement.nvim`** (Local repo: `~/git/neovim-config-spec/terminal-enhancement`):
+* **`super-terminal.nvim`** (Repo: `pradhyu/super-terminal.nvim`, Local: `~/git/super-terminal.nvim`, Lua module: `terminal_enhancement`):
   * Unified modern terminal suite: Multi-direction persistent terminals, intelligent Markdown/REPL code dispatcher, prompt stripping, stepper execution, execution outcome recording & clipboard sync, interactive process & port killer, dynamic renaming, and smart compiler/stacktrace link navigation.
   * **Key Features:**
     * **VS Code-Style Sticky Scroll:** Pinned terminal header (`winbar`) that stays fixed at the top when scrolling up through terminal output history, dynamically displaying the command that produced the visible output section (`📌 [Sticky Scroll] ⚡ <cmd> (L<start>-L<end>)`).
@@ -148,7 +148,7 @@
     * **Dynamic Fullscreen Zoom & Maximize:** Pressing `<M-z>` (in Normal or Terminal mode), `<leader>tz`, or `:TermZoom` toggles the floating modal between its 85% centered geometry and **100% maximized full screen** (`col=0, row=0, 100% lines x 100% cols`). For split terminals, it toggles window maximization.
     * **Universal Quick-Close & Hide:** `q` (in Normal mode), `<C-q>` (in Terminal mode), `<Esc><Esc><Esc>`, or `:TermHide` closes/hides terminal windows without killing underlying jobs or deleting buffers (`bufhidden = "hide"`).
     * **Multi-Environment Tmux Session Manager:** In-Neovim Tmux manager supporting local Linux, Windows Subsystem for Linux (WSL) with arbitrary distro names (`Ubuntu`, `Debian`, `Arch`), and remote SSH VMs/hosts. Features interactive `Snacks.picker` live dual-pane preview displaying active sessions, attachment status, creation timestamps, and detailed window/pane lists. Attach cleanly in centered modal floats or splits, and detach (`Ctrl+b d`) cleanly back to Neovim without orphaned windows. Targets are fully configurable and dynamically registerable.
-    * 📖 **Comprehensive Documentation:** Full configuration specs, command matrices, layout triggers (`<CR>`, `<C-v>`, `<C-s>`, `<C-t>`), and cross-platform workflows are documented in [terminal-enhancement/README.md](file:///home/pkshrestha/git/neovim-config-spec/terminal-enhancement/README.md).
+    * 📖 **Comprehensive Documentation:** Full configuration specs, command matrices, layout triggers (`<CR>`, `<C-v>`, `<C-s>`, `<C-t>`), and cross-platform workflows are documented in [super-terminal.nvim/README.md](file:///home/pkshrestha/git/super-terminal.nvim/README.md).
   * **Commands:** `:TermToggle`, `:TermHide`, `:TermHideAll`, `:TermShow`, `:TermShowAll`, `:TermUnhide`, `:TermUnhideAll`, `:TermShowPicker`, `:TermPrompt`, `:TermExec`, `:TermFloat`, `:TermSplit`, `:TermTool`, `:TermRun`, `:TermSend`, `:TermSendLine`, `:TermSendBlock`, `:TermSendStep`, `:TermSendFile`, `:TermOutcome`, `:TermHistory`, `:TermCopyOutput`, `:TermPasteOutput`, `:TermToggleCopy`, `:TermTogglePaste`, `:TermSendJoined`, `:TermSelect`, `:TermTarget`, `:TermRename`, `:TermBuffer`, `:TermList`, `:TermKill`, `:TermClean`, `:TermKillHidden`, `:TermKillAll`, `:TermPicker`, `:TermSwitch`, `:TermFind`, `:TermTmux`, `:TermTmuxTarget`, `:TermTmuxNew`, `:TermTmuxAdd`, `:TermTmuxProject`, `:TermTmuxWindows`, `:TermTmuxRename`, `:TermTmuxSend`, `:TermZoom`, `:TermMaximize`
   * **Keymaps:**
     * `<leader>tt`: Toggle Default Floating Terminal (Show if hidden, Hide if shown)
@@ -226,7 +226,7 @@
         * `:TermTmuxTarget` $\rightarrow$ Switch active target between Fedora, other WSL distros, or remote SSH VMs.
         * `:TermTmuxAdd` $\rightarrow$ Interactive wizard to register another WSL distro (e.g. Debian, Ubuntu) on the fly without restarting Neovim.
 
-* **`smart-highlighter.nvim`** (Local repo: `~/git/neovim-config-spec/smart-highlighter`):
+* **`super-highlighter.nvim`** (Repo: `pradhyu/super-highlighter.nvim`, Local: `~/git/super-highlighter.nvim`, Lua module: `smart_highlighter`):
   * Ultra-fast, 16-slot multi-keyword, pattern, regex, and Treesitter scope-aware visual highlighter with floating HUD and match navigation.
   * **Key Features:**
     * **16-Slot Dynamic Palette:** Theme-adaptive light/dark color slots with high contrast and luminescence.
@@ -265,7 +265,7 @@
     * `<M-m>`: Option/Alt key shortcut to open HUD manager
     * `]k` / `[k`: Jump to next / previous bookmark
 
-* **`buffer-buddy.nvim`** (Local repo: `~/git/neovim-config-spec/buffer-buddy`):
+* **`super-buffer.nvim`** (Repo: `pradhyu/super-buffer.nvim`, Local: `~/git/super-buffer.nvim`, Lua module: `buffer_buddy`):
   * Comprehensive buffer companion: Intelligent hygiene sweeper, text transformation toolkit, buffer pinning, floating scratchpads, in-memory snapshots, disk diffing, and buffer inspection.
   * **Key Features:**
     * **Intelligent Hygiene Sweepers:** Closes unmodified, hidden, dead, or other buffers while strictly protecting pinned buffers (`<leader>bC`, `<leader>bh`, `<leader>bo`).
@@ -291,17 +291,20 @@
     * `<leader>BD`: Diff buffer vs system clipboard
     * `<leader>Bo`: Sweep all other buffers
 
-* **`cmd-cockpit.nvim`** (Local repo: `~/git/neovim-config-spec/cmd-cockpit`):
-  * Command frequency tracker, global keybinding matrix inspector, and interactive runtime remapper.
+* **`super-keychord.nvim`** (Repo: `pradhyu/super-keychord.nvim`, Local: `~/git/super-keychord.nvim`, Lua modules: `super_keychord` + backwards-compatible `cmd_cockpit` shim):
+  * Unified keychord discovery picker, command frequency cockpit, global keybinding matrix inspector, and interactive runtime remapper (merges `super-keychord` and `cmd-cockpit` under one single `vim.on_key` listener).
   * **Key Features:**
-    * **Command Tracker & Frecency Engine:** Tracks executed Ex commands with usage counts, timestamps, and Frecency ranking (`<leader>kf`).
+    * **Keychord Finder & Direct Execution:** Search all keymaps by description or partial chord via Snacks, Telescope, or `vim.ui.select`, with `<leader>` normalization and frecency top-ranking (`<leader>k?`, `<leader>sk`, `<leader>kn`, `<leader>kv`, `<leader>kb`).
+    * **Command Tracker & Frecency Engine:** Tracks executed Ex commands and shortcuts with usage counts, timestamps, and Frecency ranking (`<leader>kf`).
     * **Global Keymap Matrix:** Inspects and searches all active keymaps across Normal, Visual, Insert, Terminal, and Commandline modes with collision detection (`<leader>km`).
     * **Runtime Remapper & Overrides:** Interactive remapping dialogue with instant validation and collision warnings (`<leader>kr`).
     * **Lua Overrides Export:** Cleanly exports all custom overrides to `~/.config/nvim/lua/config/keymap_overrides.lua` (`<leader>ke`).
-    * **Interactive Cockpit HUD:** 3-tab dashboard with 1-9 instant execution keys and mode cycling (`<leader>k`, `<leader>kk`, `<leader>kc`).
-  * **Commands:** `:CmdCockpit`, `:CmdFrequent`, `:CmdKeymaps`, `:CmdRemap`, `:CmdResetOverrides`, `:CmdExportOverrides`, `:CmdStats`
+    * **Interactive Cockpit HUD:** 3-tab dashboard with 1-9 instant execution keys and mode cycling (`<leader>kk`, `<leader>kc`, `<leader>C`).
+  * **Commands:** `:SuperKeychord`, `:SuperKeychordNormal`, `:SuperKeychordBuffer`, `:CmdCockpit`, `:CmdFrequent`, `:CmdKeymaps`, `:CmdRemap`, `:CmdResetOverrides`, `:CmdExportOverrides`, `:CmdStats`
   * **Keymaps:**
-    * `<leader>k` / `<leader>kk` / `<leader>kc`: Open Command Cockpit Hub
+    * `<leader>k?` / `<leader>sk`: Search all keychords
+    * `<leader>kn` / `<leader>kv` / `<leader>kb`: Search normal / visual / buffer-local keychords
+    * `<leader>kk` / `<leader>kc` / `<leader>C`: Open Command Cockpit Hub
     * `<leader>kf`: Open Frequent Commands launcher
     * `<leader>km`: Open Keymap Browser Matrix
     * `<leader>kr`: Open Interactive Remapper
