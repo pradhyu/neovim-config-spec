@@ -1,11 +1,35 @@
 -- Comprehensive UI responsiveness & performance regression test suite
--- Covers all 6 plugins in neovim-config-spec:
---   1. buffer-buddy
---   2. smart-highlighter
---   3. cmd-cockpit
---   4. perf-lens
---   5. super-keychord.nvim
---   6. terminal-enhancement
+-- Covers ALL 10 super-* Neovim plugins in ~/git (plus cmd-cockpit shim):
+--   1. super-buffer.nvim      (buffer_buddy)
+--   2. super-highlighter.nvim (smart_highlighter)
+--   3. cmd-cockpit shim       (via super-keychord.nvim)
+--   4. super-perf.nvim        (perf_lens)
+--   5. super-keychord.nvim    (super_keychord)
+--   6. super-terminal.nvim    (terminal_enhancement)
+--   7. super-csv.nvim         (super-csv)
+--   8. super-harness.nvim     (super_harness)
+--   9. super-json.nvim        (super_json)
+--  10. super-markdown.nvim    (super-markdown)
+--  11. super-rest-master.nvim (super-rest-master)
+
+local git_root = vim.fn.expand("~/git")
+for _, repo in ipairs({
+  "super-buffer.nvim",
+  "super-csv.nvim",
+  "super-harness.nvim",
+  "super-highlighter.nvim",
+  "super-json.nvim",
+  "super-keychord.nvim",
+  "super-markdown.nvim",
+  "super-perf.nvim",
+  "super-rest-master.nvim",
+  "super-terminal.nvim",
+}) do
+  local p = git_root .. "/" .. repo
+  if vim.fn.isdirectory(p) == 1 then
+    vim.opt.rtp:append(p)
+  end
+end
 
 local uv = vim.uv
 local passed = 0
@@ -30,7 +54,7 @@ vim.fn.mkdir(tmp_root, "p")
 -- =============================================================================
 -- 1. buffer-buddy
 -- =============================================================================
-print(">>> [1/6] Testing buffer-buddy UI performance...")
+print(">>> [1/11] Testing super-buffer.nvim (buffer_buddy) UI performance...")
 do
   local bb = require("buffer_buddy")
   bb.setup({
@@ -95,7 +119,7 @@ end
 -- =============================================================================
 -- 2. smart-highlighter
 -- =============================================================================
-print(">>> [2/6] Testing smart-highlighter UI performance...")
+print(">>> [2/11] Testing super-highlighter.nvim (smart_highlighter) UI performance...")
 do
   local sh = require("smart_highlighter")
   local engine = require("smart_highlighter.core.engine")
@@ -186,7 +210,7 @@ end
 -- =============================================================================
 -- 3. cmd-cockpit
 -- =============================================================================
-print(">>> [3/6] Testing cmd-cockpit UI performance...")
+print(">>> [3/11] Testing cmd-cockpit shim UI performance...")
 do
   local cc = require("cmd_cockpit")
   local cc_stats = require("cmd_cockpit.core.stats")
@@ -268,7 +292,7 @@ end
 -- =============================================================================
 -- 4. perf-lens
 -- =============================================================================
-print(">>> [4/6] Testing perf-lens UI performance...")
+print(">>> [4/11] Testing super-perf.nvim (perf_lens) UI performance...")
 do
   local pl = require("perf_lens")
   local profiler = require("perf_lens.core.profiler")
@@ -351,7 +375,7 @@ end
 -- =============================================================================
 -- 5. super-keychord.nvim
 -- =============================================================================
-print(">>> [5/6] Testing super-keychord.nvim UI performance...")
+print(">>> [5/11] Testing super-keychord.nvim UI performance...")
 do
   local sk = require("super_keychord")
   local sk_tracker = require("super_keychord.core.tracker")
@@ -405,7 +429,7 @@ end
 -- =============================================================================
 -- 6. terminal-enhancement
 -- =============================================================================
-print(">>> [6/6] Testing terminal-enhancement UI performance...")
+print(">>> [6/11] Testing super-terminal.nvim (terminal_enhancement) UI performance...")
 do
   local process = require("terminal_enhancement.core.process")
   local status_bar = require("terminal_enhancement.ui.status_bar")
@@ -464,6 +488,206 @@ do
   assert_ok(sys_calls == 0, "get_listening_ports serves cached result (even if empty) with 0 shell spawns (got " .. sys_calls .. ")")
 
   print("  OK terminal-enhancement (ports cache, fast terminal list, status_bar cleanup, O(1) autocomplete)")
+end
+
+-- =============================================================================
+-- 7. super-csv.nvim
+-- =============================================================================
+print(">>> [7/11] Testing super-csv.nvim UI performance...")
+do
+  local csv_parser = require("super-csv.engine.parser")
+  local csv_modals = require("super-csv.ui.modals")
+
+  local t0 = uv.hrtime()
+  local parsed_rows = {}
+  for i = 1, 2000 do
+    parsed_rows[i] = csv_parser.parse_line(string.format('%d,"User, %d",active,%.2f,2026-12-18', i, i, i * 1.5), ",")
+  end
+  local parse_ms = elapsed_ms(t0)
+  assert_ok(#parsed_rows == 2000 and #parsed_rows[1] == 5, "super-csv parses 2000 RFC4180 CSV rows accurately")
+  assert_ok(parse_ms < 80, string.format("2000 CSV line parses < 80ms (took %.2fms)", parse_ms))
+
+  local t1 = uv.hrtime()
+  for i = 1, 2000 do
+    local col = csv_parser.col_to_excel((i % 200) + 1)
+    if i == 26 then
+      assert_ok(col == "AA", "col_to_excel(27) == 'AA'")
+    end
+  end
+  local col_ms = elapsed_ms(t1)
+  assert_ok(col_ms < 15, string.format("2000 cached col_to_excel lookups < 15ms (took %.2fms)", col_ms))
+
+  local hbuf, hwin = csv_modals.open_help()
+  assert_ok(hwin and vim.api.nvim_win_is_valid(hwin), "super-csv colorful help modal opens cleanly")
+  local hmarks = vim.api.nvim_buf_get_extmarks(hbuf, -1, 0, -1, { details = true })
+  assert_ok(#hmarks >= 50, "super-csv help modal applies colorful extmark highlights (got " .. #hmarks .. ")")
+  pcall(vim.api.nvim_win_close, hwin, true)
+  print(string.format("  OK super-csv (2000 rows=%.2fms, 2000x col_to_excel=%.2fms, help_hl=%d)", parse_ms, col_ms, #hmarks))
+end
+
+-- =============================================================================
+-- 8. super-harness.nvim
+-- =============================================================================
+print(">>> [8/11] Testing super-harness.nvim UI performance...")
+do
+  local sh = require("super_harness")
+  local git = require("super_harness.context.git")
+  local adapters = require("super_harness.adapters")
+  local cheatsheet = require("super_harness.ui.cheatsheet")
+
+  sh.setup({
+    sync = { fs_watch = false, silent_autoread = false },
+    ide = { enabled = false },
+  })
+
+  local harness_dir = git_root .. "/super-harness.nvim"
+  local root1 = git.git_root(harness_dir)
+  assert_ok(root1 ~= nil and root1 ~= "", "super-harness git_root resolves repository")
+
+  local orig_system = vim.fn.system
+  local git_spawns = 0
+  vim.fn.system = function(...)
+    git_spawns = git_spawns + 1
+    return orig_system(...)
+  end
+  local t0 = uv.hrtime()
+  for _ = 1, 200 do
+    git.git_root(harness_dir)
+    git.git_branch(harness_dir)
+  end
+  local git_ms = elapsed_ms(t0)
+  vim.fn.system = orig_system
+  assert_ok(git_spawns == 0, "super-harness cached git_root/branch spawns 0 subprocesses (got " .. git_spawns .. ")")
+  assert_ok(git_ms < 20, string.format("200x cached git_root+branch < 20ms (took %.2fms)", git_ms))
+
+  local t1 = uv.hrtime()
+  for _ = 1, 50 do
+    adapters.detect_installed()
+  end
+  local det_ms = elapsed_ms(t1)
+  assert_ok(det_ms < 50, string.format("50x cached detect_installed < 50ms (took %.2fms)", det_ms))
+
+  local cwin = cheatsheet.open()
+  assert_ok(cwin and vim.api.nvim_win_is_valid(cwin), "super-harness cheatsheet opens cleanly")
+  local cmarks = vim.api.nvim_buf_get_extmarks(cheatsheet._buf, cheatsheet._ns, 0, -1, { details = true })
+  assert_ok(#cmarks >= 50, "super-harness cheatsheet applies rich colorful highlights (got " .. #cmarks .. ")")
+  cheatsheet.close()
+  print(string.format("  OK super-harness (200x git=%.2fms/0 procs, 50x detect=%.2fms, help_hl=%d)", git_ms, det_ms, #cmarks))
+end
+
+-- =============================================================================
+-- 9. super-json.nvim
+-- =============================================================================
+print(">>> [9/11] Testing super-json.nvim UI performance...")
+do
+  local jp = require("super_json.core.parser")
+  local jf = require("super_json.core.formatter")
+  local jhelp = require("super_json.ui.help")
+
+  local items = {}
+  for i = 1, 400 do
+    items[i] = string.format('{"id":%d,"status":"APPROVED","amount":%.2f,"tags":["a","b"]}', i, i * 3.25)
+  end
+  local payload = '{"claims":[' .. table.concat(items, ",") .. "]}"
+
+  local t0 = uv.hrtime()
+  local ast, err = jp.parse(payload)
+  local parse_ms = elapsed_ms(t0)
+  assert_ok(ast ~= nil and err == nil, "super-json parses 400-record JSON payload cleanly")
+  assert_ok(parse_ms < 120, string.format("super-json AST parse (400 records) < 120ms (took %.2fms)", parse_ms))
+
+  local stats = jp.stats(ast)
+  assert_ok(stats and stats.objects >= 401, "super-json AST stats counts objects accurately")
+
+  local minified = jf.encode_ast(ast)
+  assert_ok(type(minified) == "string" and #minified > 1000, "super-json formatter encodes AST deterministically")
+
+  local hwin = jhelp.open("table")
+  assert_ok(hwin and vim.api.nvim_win_is_valid(hwin), "super-json colorful help modal opens cleanly")
+  local hbuf = vim.api.nvim_win_get_buf(hwin)
+  local hmarks = vim.api.nvim_buf_get_extmarks(hbuf, -1, 0, -1, { details = true })
+  assert_ok(#hmarks >= 30, "super-json help modal applies colorful highlights (got " .. #hmarks .. ")")
+  pcall(vim.api.nvim_win_close, hwin, true)
+  print(string.format("  OK super-json (400-rec AST=%.2fms, objects=%d, help_hl=%d)", parse_ms, stats.objects, #hmarks))
+end
+
+-- =============================================================================
+-- 10. super-markdown.nvim
+-- =============================================================================
+print(">>> [10/11] Testing super-markdown.nvim UI performance...")
+do
+  local md_toc = require("super-markdown.toc")
+  local md_help = require("super-markdown.help")
+
+  local buf = vim.api.nvim_create_buf(true, false)
+  local md_lines = { "# Performance Spec" }
+  for i = 1, 200 do
+    md_lines[#md_lines + 1] = string.format("## Section %d", i)
+    md_lines[#md_lines + 1] = "- [ ] REQ-" .. i .. ": Fast heading extraction"
+  end
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, md_lines)
+  vim.bo[buf].filetype = "markdown"
+
+  local t0 = uv.hrtime()
+  local headings = {}
+  for _ = 1, 20 do
+    md_toc.invalidate_cache(buf)
+    headings = md_toc.get_headings(buf)
+  end
+  local toc_ms = elapsed_ms(t0)
+  assert_ok(#headings == 201, "super-markdown extracts all 201 headings (got " .. #headings .. ")")
+  assert_ok(toc_ms < 150, string.format("20x TOC extraction on 400-line doc < 150ms (took %.2fms)", toc_ms))
+
+  md_help.open("editor")
+  local hwin = vim.api.nvim_get_current_win()
+  local hbuf = vim.api.nvim_win_get_buf(hwin)
+  local hmarks = vim.api.nvim_buf_get_extmarks(hbuf, -1, 0, -1, { details = true })
+  assert_ok(md_help.is_open() and #hmarks >= 100, "super-markdown colorful help popup renders rich highlights (got " .. #hmarks .. ")")
+  md_help.close()
+  pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  print(string.format("  OK super-markdown (20x 201-heading TOC=%.2fms, help_hl=%d)", toc_ms, #hmarks))
+end
+
+-- =============================================================================
+-- 11. super-rest-master.nvim
+-- =============================================================================
+print(">>> [11/11] Testing super-rest-master.nvim UI performance...")
+do
+  local req_parser = require("super-rest-master.parser.request")
+  local rest_cs = require("super-rest-master.ui.cheatsheet")
+
+  local buf = vim.api.nvim_create_buf(true, false)
+  local http_lines = {
+    "@baseUrl = https://api.example.com",
+    "@token = secret-token-123",
+    "",
+  }
+  for i = 1, 60 do
+    http_lines[#http_lines + 1] = "### request-" .. i
+    http_lines[#http_lines + 1] = "GET {{baseUrl}}/items/" .. i
+    http_lines[#http_lines + 1] = "Authorization: Bearer {{token}}"
+    http_lines[#http_lines + 1] = ""
+  end
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, http_lines)
+  vim.bo[buf].filetype = "http"
+
+  local t0 = uv.hrtime()
+  local req = nil
+  for _ = 1, 50 do
+    req = req_parser.get_request_at_cursor(buf, 120)
+  end
+  local parse_ms = elapsed_ms(t0)
+  assert_ok(req ~= nil and req.method == "GET", "super-rest-master parses HTTP request block at cursor")
+  assert_ok(req and req.url:find("https://api.example.com/items/", 1, true) ~= nil, "super-rest-master interpolates @baseUrl variable")
+  assert_ok(parse_ms < 100, string.format("50x request parses on 60-request buffer < 100ms (took %.2fms)", parse_ms))
+
+  local cwin = rest_cs.open()
+  assert_ok(cwin and vim.api.nvim_win_is_valid(cwin), "super-rest-master colorful cheatsheet opens cleanly")
+  local cmarks = vim.api.nvim_buf_get_extmarks(rest_cs._buf, rest_cs._ns, 0, -1, { details = true })
+  assert_ok(#cmarks >= 50, "super-rest-master cheatsheet applies rich colorful highlights (got " .. #cmarks .. ")")
+  rest_cs.close()
+  pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  print(string.format("  OK super-rest-master (50x parse=%.2fms, help_hl=%d)", parse_ms, #cmarks))
 end
 
 vim.fn.delete(tmp_root, "rf")
