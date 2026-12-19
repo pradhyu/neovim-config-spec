@@ -40,7 +40,8 @@
     * `<leader>:`: **Command History Picker** (fuzzy search previous commands with live preview).
     * `<leader>sC`: **All Commands Palette** (fuzzy search every Neovim & plugin command).
 * **`folke/persistence.nvim` (Session & Workspace State)**:
-  * Saves and restores full buffer lists, tab layouts, and cursor positions per project and per git branch.
+  * Saves and restores full buffer lists, tab layouts, and cursor positions per project and per git branch (`branch = true`).
+  * **Empty/Scratch Tab Guard (`User PersistenceSavePre`)**: Automatically closes non-active tabs containing only empty unnamed `[No Name]` or scratch (`nofile` / `prompt` / `quickfix` / `help`) buffers before `:mksession` runs so empty tabs never accumulate across restarts.
   * Keymaps:
     * `<leader>qs`: Restore current workspace session
     * `<leader>qS`: Select from saved workspace sessions
